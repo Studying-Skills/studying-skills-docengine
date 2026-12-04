@@ -423,7 +423,7 @@ impl Builder<'_, '_> {
             return None;
         }
         let text = c.repeat(n);
-        let (_, glyphs, ink_width) = carets(&text, &shaper.shape(&text), k);
+        let (_, glyphs, ink_width) = carets(&text, &shaper.shape(&text), k, 0.0);
         Some(TextFrag {
             font: st.font,
             size: st.size,
@@ -431,11 +431,13 @@ impl Builder<'_, '_> {
             color: st.color,
             background: st.background,
             underline: false,
+            double_underline: false,
             strike: false,
             link: None,
             glyphs,
             text,
             ink_width,
+            letter_spacing: 0.0,
         })
     }
 
