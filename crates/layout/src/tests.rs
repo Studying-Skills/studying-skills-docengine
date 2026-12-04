@@ -961,7 +961,7 @@ fn table(col_widths: Vec<f32>, rows: Vec<Vec<Cell>>) -> Block {
         col_widths,
         borders: None,
         cell_padding: None,
-        rows: rows.into_iter().map(|cells| Row { cells }).collect(),
+        rows: rows.into_iter().map(|cells| Row { cells, height: None }).collect(),
     })
 }
 fn boxes(l: &Layout) -> Vec<(usize, &PlacedBox)> {
@@ -1629,7 +1629,7 @@ fn a_table_draws_all_its_lines_the_rows_only_its_frame_or_nothing() {
             col_widths: vec![100.0, 100.0, 100.0],
             borders,
             cell_padding: None,
-            rows: rows.into_iter().map(|cells| Row { cells }).collect(),
+            rows: rows.into_iter().map(|cells| Row { cells, height: None }).collect(),
         })]);
         let l = lay(&d);
         let decor = l.pages[0].decor.clone();
@@ -1976,6 +1976,7 @@ fn arb_block() -> impl Strategy<Value = Block> {
                         rows: rows
                             .into_iter()
                             .map(|cells| Row {
+                                height: None,
                                 cells: cells.into_iter().map(|blocks| Cell { blocks, ..Default::default() }).collect(),
                             })
                             .collect(),
@@ -2121,9 +2122,30 @@ proptest! {
 }
 
 #[test]
+fn a_row_is_at_least_as_tall_as_it_states_and_never_shorter_than_its_content() {
+    let laid = |stated: Option<f32>| {
+        let rows = vec![Row { cells: vec![cell("а")], height: stated }, Row { cells: vec![cell("б")], height: None }];
+        lay(&doc(vec![Block::Table(Table { col_widths: vec![100.0], borders: None, cell_padding: None, rows })]))
+    };
+    let heights = |stated| {
+        let l = laid(stated);
+        (l.pages[0].cells[0].h, l.pages[0].cells[1].h)
+    };
+    let (natural, second) = heights(None);
+    assert_eq!(heights(Some(90.0)), (90.0, second));
+    // Less than the content needs: the content wins.
+    assert_eq!(heights(Some(1.0)), (natural, second));
+    assert_eq!(heights(Some(f32::NAN)), (natural, second));
+    // A damaged document cannot ask for more than a page: the next row moves to the second page, no further.
+    let huge = laid(Some(1.0e9));
+    assert_eq!(huge.pages.len(), 2);
+    assert!(huge.pages[0].cells[0].h <= sfdoc_geom::A4.h);
+}
+
+#[test]
 fn cell_padding_moves_the_content_in_and_makes_the_row_taller() {
     let laid = |cell_padding| {
-        let rows = vec![Row { cells: vec![cell("а")] }];
+        let rows = vec![Row { cells: vec![cell("а")], height: None }];
         let l = lay(&doc(vec![Block::Table(Table { col_widths: vec![100.0], borders: None, cell_padding, rows })]));
         let (page, line) = (
             l.pages[0].cells[0],

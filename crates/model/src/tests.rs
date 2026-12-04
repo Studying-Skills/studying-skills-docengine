@@ -48,7 +48,7 @@ fn containers_and_leaves_have_their_sizes() {
         col_widths: vec![],
         borders: None,
         cell_padding: None,
-        rows: vec![Row { cells: vec![cell("a"), cell("bc")] }],
+        rows: vec![Row { cells: vec![cell("a"), cell("bc")], height: None }],
     });
     // table 2 + row 2 + cell(2 + para 3) + cell(2 + para 4)
     assert_eq!(table.size(), 2 + 2 + 5 + 6);
@@ -184,6 +184,7 @@ pub(crate) fn arb_block() -> impl Strategy<Value = Block> {
                         rows: rows
                             .into_iter()
                             .map(|cells| Row {
+                                height: None,
                                 cells: cells.into_iter().map(|blocks| Cell { blocks, ..Default::default() }).collect(),
                             })
                             .collect(),

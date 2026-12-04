@@ -47,7 +47,8 @@ document.
    forced breaks, headers, footers and the page number. A picture or formula taller than a page is scaled down
    to the page height.
 3. **Tables**. Column widths are given or come from the content (the longest word is not broken). Cells have the
-   default padding or the one the table states (`cellPadding`). A row moves to
+   default padding or the one the table states (`cellPadding`). A row is as tall as its content or the least height
+   it states (`height`), whichever is larger. A row moves to
    the next page whole; a row taller than a page continues line by line; header rows repeat (they are only
    painted and have no positions). A table inside a cell continues together with the cell that holds it, by the
    same rules: row by row, a row too tall for a page line by line (rows tied by a spanning cell break between the

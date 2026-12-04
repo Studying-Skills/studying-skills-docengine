@@ -875,6 +875,12 @@ impl Flattener<'_, '_> {
                 row.height = base + extra;
             }
         }
+        // A stated least height; never more than a page, so that a damaged document cannot ask for endless pages.
+        for (row, stated) in rows.iter_mut().zip(&t.rows) {
+            if let Some(least) = stated.height.filter(|h| h.is_finite()) {
+                row.height = row.height.max(least.min(self.env.page_height));
+            }
+        }
 
         // 5. Header rows: leading rows of header cells only, none of which reaches below them.
         let mut header_rows = 0;
