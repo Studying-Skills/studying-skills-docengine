@@ -11,6 +11,7 @@ use sfdoc_fonts::{FontId, FontSet, Glyph, Shaper};
 use sfdoc_model::{Align, AtomKind, Color, Inline, ParaBorders, Paragraph, TabAlign, TabLeader, utf16_len};
 
 use crate::display::PlacedGlyph;
+use crate::hyphen::Exceptions;
 use crate::style::{ParaStyle, RunStyle, SCRIPT_SCALE, SMALL_CAPS_SCALE, SUP_RISE, TAB, run_style};
 
 /// One shaper per loaded font, made once per layout pass.
@@ -179,8 +180,8 @@ pub struct ParaInput<'a> {
     pub footnote_base: u32,
     /// A picture stands beside the paragraph's first lines.
     pub narrow: Option<Narrow>,
-    /// Break words at the ends of lines.
-    pub hyphenate: bool,
+    /// Break words at the ends of lines, with the document's own break points for the words it lists.
+    pub hyphenate: Option<&'a Exceptions>,
 }
 
 /// Lines whose top is above `until` (from the paragraph's top) are shorter by `inset`, on the right or on the left.
@@ -381,14 +382,29 @@ impl Builder<'_, '_> {
 
     /// The unit cut at the last syllable boundary whose first part, with a hyphen, is not wider than `room`.
     /// The hyphen is drawn but holds no position: the caret at the end of the line stands before it.
-    fn hyphenated(&self, u: &Unit, room: f32) -> Option<(Unit, Unit)> {
+    fn hyphenated(&self, u: &Unit, room: f32, exceptions: &Exceptions) -> Option<(Unit, Unit)> {
         let UnitKind::Text { style, font, text, .. } = &u.kind else { return None };
         // The word inside the unit: quotes and brackets may stand before it, punctuation and spaces after.
-        let start = text.char_indices().find(|c| crate::hyphen::is_word_char(c.1))?.0;
-        let word = text.get(start..)?;
-        let len = word.char_indices().find(|c| !crate::hyphen::is_word_char(c.1)).map_or(word.len(), |c| c.0);
-        let word = word.get(..len)?;
-        for cut in crate::hyphen::points(word).into_iter().rev() {
+        let word_of = |is_part: fn(char) -> bool| -> Option<(usize, &str)> {
+            let start = text.char_indices().find(|c| is_part(c.1))?.0;
+            let word = text.get(start..)?;
+            let len = word.char_indices().find(|c| !is_part(c.1)).map_or(word.len(), |c| c.0);
+            Some((start, word.get(..len)?))
+        };
+        // A word the document lists is broken where the list says; any other by the syllable rules.
+        let listed = if exceptions.is_empty() {
+            None
+        } else {
+            word_of(crate::hyphen::is_exception_char).and_then(|(start, word)| Some((start, exceptions.points(word)?)))
+        };
+        let (start, points) = match listed {
+            Some(found) => found,
+            None => {
+                let (start, word) = word_of(crate::hyphen::is_word_char)?;
+                (start, crate::hyphen::points(word))
+            }
+        };
+        for cut in points.into_iter().rev() {
             let (head, tail) = (text.get(..start + cut)?, text.get(start + cut..)?);
             let mut first = self.text_unit(&format!("{head}-"), *style, *font, u.from, Brk::Allowed)?;
             if first.width > room {
@@ -507,7 +523,7 @@ pub fn layout_paragraph(inp: &ParaInput<'_>, sh: &Shapers<'_>) -> Option<Vec<Lin
 /// Widths the paragraph's text asks for, indents included: all on one line, and with every allowed break taken
 /// (the widest piece that cannot be broken). Table columns are sized from these.
 pub fn paragraph_widths(para: &Paragraph, style: &ParaStyle, sh: &Shapers<'_>) -> Option<(f32, f32)> {
-    let inp = ParaInput { para, style, width: 1.0e6, marker: None, footnote_base: 0, narrow: None, hyphenate: false };
+    let inp = ParaInput { para, style, width: 1.0e6, marker: None, footnote_base: 0, narrow: None, hyphenate: None };
     let mut min = 0.0f32;
     let lines = layout_impl(&inp, sh, Some(&mut min))?;
     let indent = style.left + style.right + style.first.max(0.0);
@@ -901,8 +917,8 @@ fn layout_impl(inp: &ParaInput<'_>, sh: &Shapers<'_>, min_content: Option<&mut f
         if seg_trim > room + EPS + squeeze && !current.is_empty() {
             // Does not fit after what is already on the line. With hyphenation on, the beginning of the word may:
             // the line then ends with it and a hyphen.
-            if inp.hyphenate
-                && let Some((head, tail)) = seg.first().and_then(|u| b.hyphenated(u, room + EPS - x))
+            if let Some(exceptions) = inp.hyphenate
+                && let Some((head, tail)) = seg.first().and_then(|u| b.hyphenated(u, room + EPS - x, exceptions))
             {
                 let mut rest = seg.into_iter();
                 rest.next();

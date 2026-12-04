@@ -69,7 +69,8 @@ document.
    the picture. A picture with no paragraph after it, wider than 60 % of the text width or taller than 60 % of the
    page stands alone, like an ordinary one.
 8. **Hyphenation** (`text.hyphenate`): a word that does not fit on the line is split at a syllable boundary
-   (`hyphen.rs`, rules for Ukrainian and Russian, no dictionaries). The hyphen is only painted and has no
+   (`hyphen.rs`, rules for Ukrainian and Russian, no dictionaries). Words the document lists
+   (`text.exceptions`, in any alphabet) are broken only where the list marks it. The hyphen is only painted and has no
    position.
 9. **Even-page headers and footers and the watermark** are in `running`; the watermark is painted under
    everything else. `running` also states the distance of the header and footer from the sheet edge, the page

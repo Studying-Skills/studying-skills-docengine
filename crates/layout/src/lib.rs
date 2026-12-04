@@ -114,7 +114,7 @@ impl Layouter {
         if self.styles != doc.styles || self.text != doc.text || !same_length(self.page_height, page_height) {
             self.cache.clear();
             self.styles.clone_from(&doc.styles);
-            self.text = doc.text;
+            self.text.clone_from(&doc.text);
             self.page_height = page_height;
         }
         // A table of contents is made from every heading of the document, so the block that holds one is laid out
@@ -138,7 +138,14 @@ impl Layouter {
         self.cache.resize(doc.blocks.len(), None);
         let mut flows = Vec::with_capacity(doc.blocks.len());
         let (mut pos, mut footnotes) = (0u32, 0u32);
-        let env = flow::Env { headings: &headings, styles: &doc.styles, hyphenate: doc.text.hyphenate, page_height };
+        let exceptions = hyphen::Exceptions::new(&doc.text.exceptions);
+        let env = flow::Env {
+            headings: &headings,
+            styles: &doc.styles,
+            hyphenate: doc.text.hyphenate,
+            exceptions: &exceptions,
+            page_height,
+        };
         // The picture the text currently flows around: set by a floating picture, used up by the paragraphs
         // after it, dropped by anything else.
         let mut around: Option<flow::Around> = None;
