@@ -356,6 +356,33 @@ fn footnote_marks_are_numbered_through_the_document() {
 }
 
 #[test]
+fn a_multilevel_list_numbers_nested_items_after_their_parents() {
+    let item = |s: &str, more: Vec<Block>| ListItem { blocks: std::iter::once(para(s)).chain(more).collect() };
+    let list = |style: Option<&str>, start: u32, items: Vec<ListItem>| {
+        Block::List(List { ordered: true, style: style.map(str::to_owned), start, items })
+    };
+    let third = list(None, 1, vec![item("third level", vec![])]);
+    let second = list(None, 1, vec![item("a", vec![]), item("b", vec![third])]);
+    let other = list(Some("decimal-paren"), 1, vec![item("own style", vec![])]);
+    let outer = list(Some("multilevel"), 9, vec![item("nine", vec![second]), item("ten", vec![other])]);
+    // A list of its own after it is not part of the numbering.
+    let l = lay(&doc(vec![outer, list(None, 1, vec![item("plain", vec![])])]));
+    let markers: Vec<(String, f32)> = lines(&l)
+        .iter()
+        .filter_map(|(_, line)| {
+            line.line.frags.first().and_then(|f| match &f.kind {
+                FragKind::Text(t) if f.from == f.to => Some((t.text.clone(), f.x + f.advance)),
+                _ => None,
+            })
+        })
+        .collect();
+    let texts: Vec<&str> = markers.iter().map(|m| m.0.as_str()).collect();
+    assert_eq!(texts, ["9", "9.1", "9.2", "9.2.1", "10", "1)", "1."]);
+    // Even a long marker ends before the text of its item.
+    assert!(markers.iter().all(|m| m.1 <= 0.0), "{markers:?}");
+}
+
+#[test]
 fn list_items_hang_their_markers() {
     let item = |s: &str, more: Vec<Block>| ListItem { blocks: std::iter::once(para(s)).chain(more).collect() };
     let nested = Block::List(List {
