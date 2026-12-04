@@ -1909,6 +1909,7 @@ fn pos_of(b: &BoxFlow) -> u32 {
 pub fn finish(
     pages: &mut [PageLayout],
     page: &PageSetup,
+    running: &Running,
     headings: &[Heading],
     font: &str,
     sh: &Shapers<'_>,
@@ -1958,7 +1959,8 @@ pub fn finish(
     for p in pages.iter_mut() {
         for m in std::mem::take(&mut p.toc_marks) {
             let Some(Some(number)) = page_of.get(m.heading).copied() else { continue };
-            let Some(num) = line_of(&number.to_string(), Align::Right, 0.0, m.width)? else { continue };
+            let label = running.page_label(number - 1);
+            let Some(num) = line_of(&label, Align::Right, 0.0, m.width)? else { continue };
             let num_left = m.width - num.width;
             // Dots from the end of the text to the number, ending flush before it.
             let room = num_left - TOC_GAP - (m.text_end + TOC_GAP);
@@ -2121,8 +2123,9 @@ pub fn add_running(
         if i == 0 && running.title_page {
             continue;
         }
-        let even = (i + 1) % 2 == 0;
-        let number = (i + 1).to_string();
+        let even = (running.number_start.unwrap_or(1) as usize).saturating_add(i) % 2 == 0;
+        // Odd and even go by the printed number, as in Word, so a start at 2 begins with an even page.
+        let number = running.page_label(i);
         let mut numbered = |align: Align| line(&number, 14.0, align, None);
         let place = |lines: Vec<Arc<Line>>, y: f32, p: &mut PageLayout| -> f32 {
             let mut y = y;
@@ -2141,9 +2144,13 @@ pub fn add_running(
             }
             y
         };
-        place(if even { header_even.clone() } else { header.clone() }, RUNNING_EDGE, p);
+        let edge = |stated: Option<f32>| {
+            stated.filter(|d| d.is_finite()).map_or(RUNNING_EDGE, |d| d.clamp(0.0, page.height / 2.0))
+        };
+        let top = edge(running.header_distance);
+        place(if even { header_even.clone() } else { header.clone() }, top, p);
         if running.page_number == PageNumber::TopRight {
-            place(numbered(Align::Right)?, RUNNING_EDGE, p);
+            place(numbered(Align::Right)?, top, p);
         }
         // The footer grows upwards from its bottom edge: text first, the number under it.
         let mut footer = if even { footer_even.clone() } else { footer_text.clone() };
@@ -2151,7 +2158,7 @@ pub fn add_running(
             footer.extend(numbered(Align::Center)?);
         }
         let h: f32 = footer.iter().map(|l| l.height).sum();
-        place(footer, page.height - RUNNING_EDGE - h, p);
+        place(footer, page.height - edge(running.footer_distance) - h, p);
     }
     Some(())
 }

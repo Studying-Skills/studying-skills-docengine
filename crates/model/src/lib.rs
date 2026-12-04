@@ -118,8 +118,65 @@ pub enum PageNumber {
     None,
 }
 
+/// How page numbers are written.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NumberFormat {
+    #[default]
+    Decimal,
+    LowerRoman,
+    UpperRoman,
+    LowerLetter,
+    UpperLetter,
+}
+
+impl NumberFormat {
+    /// `n` written this way. What the format cannot write (zero, a Roman numeral above 3999) stays in digits.
+    pub fn write(self, n: u32) -> String {
+        match self {
+            Self::LowerRoman | Self::UpperRoman if (1..4000).contains(&n) => {
+                let text = roman(n);
+                if self == Self::UpperRoman { text.to_uppercase() } else { text }
+            }
+            // As in Word: a … z, then aa … zz, aaa …
+            Self::LowerLetter | Self::UpperLetter if (1..=780).contains(&n) => {
+                let first = if self == Self::LowerLetter { b'a' } else { b'A' };
+                let letter = char::from(first + u8::try_from((n - 1) % 26).unwrap_or(0));
+                std::iter::repeat_n(letter, ((n - 1) / 26 + 1) as usize).collect()
+            }
+            _ => n.to_string(),
+        }
+    }
+}
+
+fn roman(mut n: u32) -> String {
+    const DIGITS: [(u32, &str); 13] = [
+        (1000, "m"),
+        (900, "cm"),
+        (500, "d"),
+        (400, "cd"),
+        (100, "c"),
+        (90, "xc"),
+        (50, "l"),
+        (40, "xl"),
+        (10, "x"),
+        (9, "ix"),
+        (5, "v"),
+        (4, "iv"),
+        (1, "i"),
+    ];
+    let mut out = String::new();
+    for (value, text) in DIGITS {
+        while n >= value {
+            out.push_str(text);
+            n -= value;
+        }
+    }
+    out
+}
+
 /// Running header and footer: the same on every page, optionally absent on the first (title) page.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Running {
     #[serde(default)]
@@ -139,6 +196,17 @@ pub struct Running {
     /// Pale text across the middle of every page, under the content.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watermark: Option<String>,
+    /// From the top edge of the sheet to the header, in points; the engine's default when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header_distance: Option<f32>,
+    /// From the bottom edge of the sheet to the bottom of the footer, in points.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub footer_distance: Option<f32>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub number_format: NumberFormat,
+    /// The number of the first page; 1 when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number_start: Option<u32>,
 }
 
 impl Default for Running {
@@ -151,7 +219,19 @@ impl Default for Running {
             header_even: None,
             footer_even: None,
             watermark: None,
+            header_distance: None,
+            footer_distance: None,
+            number_format: NumberFormat::Decimal,
+            number_start: None,
         }
+    }
+}
+
+impl Running {
+    /// The number printed on the page with this index (0 is the first sheet).
+    pub fn page_label(&self, index: usize) -> String {
+        let index = u32::try_from(index).unwrap_or(u32::MAX);
+        self.number_format.write(self.number_start.unwrap_or(1).saturating_add(index))
     }
 }
 

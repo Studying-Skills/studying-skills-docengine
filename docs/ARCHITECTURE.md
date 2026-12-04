@@ -70,7 +70,9 @@ document.
    (`hyphen.rs`, rules for Ukrainian and Russian, no dictionaries). The hyphen is only painted and has no
    position.
 9. **Even-page headers and footers and the watermark** are in `running`; the watermark is painted under
-   everything else.
+   everything else. `running` also states the distance of the header and footer from the sheet edge, the page
+   number format (digits, Roman numerals, letters) and the first page's number; the table of contents prints the
+   same numbers.
 10. **Formatting marks** (`page_with(.., marks)`) are for the screen only: dots in spaces, arrows for tabs and
     forced breaks, ¶ at the end of a paragraph. They never reach the PDF.
 

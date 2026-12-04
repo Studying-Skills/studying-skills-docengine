@@ -175,7 +175,8 @@ impl Layouter {
         }
         let font = style::body_font(&doc.styles);
         let mut pages = flow::paginate(&doc.page, &flows);
-        flow::finish(&mut pages, &doc.page, &headings, font, &sh, &mut self.drawn).ok_or(LayoutError::NoFonts)?;
+        flow::finish(&mut pages, &doc.page, &doc.running, &headings, font, &sh, &mut self.drawn)
+            .ok_or(LayoutError::NoFonts)?;
         flow::add_running(&mut pages, &doc.page, &doc.running, font, &sh, &mut self.drawn)
             .ok_or(LayoutError::NoFonts)?;
         Ok(Layout { page: doc.page, pages, content_size: pos })
