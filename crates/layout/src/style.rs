@@ -3,7 +3,7 @@
 
 use sfdoc_fonts::{FontId, FontSet};
 use sfdoc_geom::cm;
-use sfdoc_model::{Align, Color, Marks, ParaProps, Paragraph, StyleDef, Styles, VertAlign};
+use sfdoc_model::{Align, Color, Marks, ParaProps, Paragraph, StyleDef, Styles, TabStop, VertAlign};
 
 /// Default tab stop and paragraph first-line indent: 1.25 cm.
 pub const TAB: f32 = 35.433_07;
@@ -56,6 +56,8 @@ pub struct ParaStyle {
     pub keep_lines: bool,
     pub page_break_before: bool,
     pub code: bool,
+    /// The paragraph's own tab stops, in order of position.
+    pub tabs: Vec<TabStop>,
     pub text: TextDefaults,
 }
 
@@ -75,6 +77,7 @@ impl ParaStyle {
             keep_lines: false,
             page_break_before: false,
             code: false,
+            tabs: Vec::new(),
             text: TextDefaults { family: family.to_owned(), size, bold, italic: false },
         }
     }
@@ -151,6 +154,7 @@ pub fn para_style(p: &Paragraph, ctx: Context, styles: &Styles) -> ParaStyle {
         keep_lines: false,
         page_break_before: false,
         code: false,
+        tabs: Vec::new(),
         text: body,
     };
     match ctx {
@@ -245,6 +249,8 @@ fn apply_props(s: &mut ParaStyle, p: &ParaProps) {
     s.keep_next |= p.keep_next;
     s.keep_lines |= p.keep_lines;
     s.page_break_before |= p.page_break_before;
+    s.tabs = p.tabs.iter().filter(|t| t.pos.is_finite() && t.pos > 0.0).copied().collect();
+    s.tabs.sort_by(|a, b| a.pos.total_cmp(&b.pos));
 }
 
 /// Fully resolved character formatting of a run.

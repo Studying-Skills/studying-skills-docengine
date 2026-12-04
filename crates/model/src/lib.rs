@@ -249,9 +249,47 @@ pub struct ParaProps {
     pub keep_lines: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub page_break_before: bool,
+    /// The paragraph's own tab stops, by position. Past the last one the default grid of tabs goes on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tabs: Vec<TabStop>,
     /// Preformatted text (code block): no wrapping at spaces is not implied, only the monospace style.
     #[serde(default, skip_serializing_if = "is_false")]
     pub code: bool,
+}
+
+/// A tab stop of a paragraph.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TabStop {
+    /// Distance from the left edge of the text area, in points.
+    pub pos: f32,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub align: TabAlign,
+    /// What fills the space the tab takes.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub leader: TabLeader,
+}
+
+/// How the text after a tab stands at its stop.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TabAlign {
+    #[default]
+    Left,
+    Center,
+    Right,
+    /// The first decimal point or comma stands at the stop.
+    Decimal,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TabLeader {
+    #[default]
+    None,
+    Dot,
+    Hyphen,
+    Underscore,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
