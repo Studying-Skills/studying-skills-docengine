@@ -371,7 +371,17 @@ pub struct Table {
     /// Which grid lines are drawn; all of them when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub borders: Option<Borders>,
+    /// Space between the grid and the content of every cell; the engine's defaults when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cell_padding: Option<CellPadding>,
     pub rows: Vec<Row>,
+}
+
+/// Cell padding in points: left and right of the content, and above and below it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CellPadding {
+    pub x: f32,
+    pub y: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

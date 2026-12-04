@@ -179,6 +179,14 @@ pub const CELL_TOP: f32 = TABLE_BORDER + CELL_PAD_Y;
 pub const CELL_EXTRA: f32 = CELL_TOP + CELL_PAD_Y;
 /// Thickness of the table grid.
 pub const TABLE_BORDER: f32 = 0.5;
+/// The widest cell padding laid out: more is a damaged document.
+const MAX_CELL_PAD: f32 = 72.0;
+
+/// The padding of a table's cells: the stated one within bounds, otherwise the defaults.
+fn cell_padding(t: &Table) -> (f32, f32) {
+    let within = |v: f32, default: f32| if v.is_finite() { v.clamp(0.0, MAX_CELL_PAD) } else { default };
+    t.cell_padding.map_or((CELL_PAD_X, CELL_PAD_Y), |p| (within(p.x, CELL_PAD_X), within(p.y, CELL_PAD_Y)))
+}
 const MIN_COLUMN: f32 = 24.0;
 /// More columns than this are not laid out as a grid (a damaged document, not a real table).
 const MAX_COLUMNS: usize = 63;
@@ -194,6 +202,8 @@ pub struct TableFlow {
     /// Leading rows made of header cells: repeated at the top of every page the table continues on.
     pub header_rows: usize,
     pub borders: Borders,
+    /// Padding above and below the content of every cell.
+    pub pad_y: f32,
     pub space_before: f32,
     pub space_after: f32,
 }
@@ -219,6 +229,14 @@ pub struct CellFlow {
 }
 
 impl TableFlow {
+    /// From the top of a row to its content.
+    fn content_top(&self) -> f32 {
+        TABLE_BORDER + self.pad_y
+    }
+    /// What a row is taller than its content by.
+    fn extra(&self) -> f32 {
+        self.content_top() + self.pad_y
+    }
     pub fn height(&self) -> f32 {
         self.rows.iter().map(|r| r.height).sum()
     }
@@ -657,11 +675,12 @@ impl Flattener<'_, '_> {
                 }
                 Block::Table(t) => {
                     let mut m = (0.0f32, 0.0f32);
+                    let (pad_x, _) = cell_padding(t);
                     for row in &t.rows {
                         let mut sum = (0.0, 0.0);
                         for cell in &row.cells {
                             let w = self.natural_widths(&cell.blocks, Context::Cell { header: cell.header })?;
-                            sum = (sum.0 + w.0 + 2.0 * CELL_PAD_X, sum.1 + w.1 + 2.0 * CELL_PAD_X);
+                            sum = (sum.0 + w.0 + 2.0 * pad_x, sum.1 + w.1 + 2.0 * pad_x);
                         }
                         m = (m.0.max(sum.0), m.1.max(sum.1));
                     }
@@ -720,6 +739,10 @@ impl Flattener<'_, '_> {
             return Some(());
         }
 
+        let (pad_x, pad_y) = cell_padding(t);
+        let top = TABLE_BORDER + pad_y;
+        let extra = top + pad_y;
+
         // 2. Column widths: the document's own, or by content. Either way the table never exceeds the text area.
         let mut widths: Vec<f32> =
             if t.col_widths.len() == ncols && t.col_widths.iter().all(|w| w.is_finite() && *w > 0.0) {
@@ -731,7 +754,7 @@ impl Flattener<'_, '_> {
                 let mut min = vec![MIN_COLUMN; ncols];
                 for s in slots.iter().filter(|s| s.colspan == 1) {
                     let (a, b) = self.natural_widths(&s.cell.blocks, Context::Cell { header: s.cell.header })?;
-                    let pad = 2.0 * CELL_PAD_X + 1.0;
+                    let pad = 2.0 * pad_x + 1.0;
                     if let (Some(mx), Some(mn)) = (max.get_mut(s.col), min.get_mut(s.col)) {
                         *mx = mx.max((a + pad).min(width));
                         *mn = mn.max((b + pad).min(width));
@@ -768,19 +791,19 @@ impl Flattener<'_, '_> {
         for s in &slots {
             let left = cols.get(s.col).copied().unwrap_or(0.0);
             let right = cols.get(s.col + s.colspan).copied().unwrap_or(edge);
-            let inner = (right - left - 2.0 * CELL_PAD_X).max(1.0);
+            let inner = (right - left - 2.0 * pad_x).max(1.0);
             let outer = std::mem::take(&mut self.out);
             let done = self.blocks(
                 &s.cell.blocks,
                 Context::Cell { header: s.cell.header },
-                x + left + CELL_PAD_X,
+                x + left + pad_x,
                 inner,
                 s.pos,
                 None,
             );
             let items = std::mem::replace(&mut self.out, outer);
             done?;
-            let height = stack_height(&items) + CELL_EXTRA;
+            let height = stack_height(&items) + extra;
             if let Some(row) = rows.get_mut(s.row) {
                 row.cells.push(CellFlow {
                     col: s.col,
@@ -821,7 +844,7 @@ impl Flattener<'_, '_> {
         for row in &mut rows {
             // A row no cell starts in (everything in it is spanned from above) still takes a line.
             if row.height <= 0.0 {
-                row.height = base + CELL_EXTRA;
+                row.height = base + extra;
             }
         }
 
@@ -851,6 +874,7 @@ impl Flattener<'_, '_> {
             rows,
             header_rows,
             borders: t.borders.unwrap_or_default(),
+            pad_y,
             space_before: BLOCK_GAP,
             space_after: BLOCK_GAP,
         }));
@@ -1361,7 +1385,7 @@ fn place_rows(
                 &mut Cursor::default(),
                 start,
                 left,
-                top + CELL_TOP + down,
+                top + t.content_top() + down,
                 f32::INFINITY,
                 true,
                 region,
@@ -1593,9 +1617,9 @@ pub fn paginate(page: &PageSetup, flows: &[(u32, Arc<BlockFlow>)]) -> Vec<PageLa
                         let mut first = true;
                         loop {
                             let y = pg.y + if first { gap } else { 0.0 };
-                            let room = pg.bottom() - y - CELL_EXTRA;
+                            let room = pg.bottom() - y - t.extra();
                             // Too little room to start the row here: start on the next page.
-                            if first && room < CELL_EXTRA + 20.0 && pg.y > pg.top() + 0.01 {
+                            if first && room < t.extra() + 20.0 && pg.y > pg.top() + 0.01 {
                                 continue_on_new_page(&mut pg, r, 40.0);
                                 first = false;
                                 continue;
@@ -1614,7 +1638,7 @@ pub fn paginate(page: &PageSetup, flows: &[(u32, Arc<BlockFlow>)]) -> Vec<PageLa
                                         cur,
                                         *start,
                                         left,
-                                        y + CELL_TOP,
+                                        y + t.content_top(),
                                         room,
                                         fresh,
                                         region,
@@ -1626,7 +1650,7 @@ pub fn paginate(page: &PageSetup, flows: &[(u32, Arc<BlockFlow>)]) -> Vec<PageLa
                                     regions.push(region);
                                 }
                                 // A segment that continues reaches the bottom of the page.
-                                seg += CELL_EXTRA;
+                                seg += t.extra();
                                 if unfinished {
                                     seg = seg.max(bottom - y);
                                 }

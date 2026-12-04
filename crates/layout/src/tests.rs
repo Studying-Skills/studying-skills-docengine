@@ -813,7 +813,12 @@ fn head(s: &str) -> Cell {
     Cell { header: true, ..cell(s) }
 }
 fn table(col_widths: Vec<f32>, rows: Vec<Vec<Cell>>) -> Block {
-    Block::Table(Table { col_widths, borders: None, rows: rows.into_iter().map(|cells| Row { cells }).collect() })
+    Block::Table(Table {
+        col_widths,
+        borders: None,
+        cell_padding: None,
+        rows: rows.into_iter().map(|cells| Row { cells }).collect(),
+    })
 }
 fn boxes(l: &Layout) -> Vec<(usize, &PlacedBox)> {
     l.pages
@@ -1478,6 +1483,7 @@ fn a_table_draws_all_its_lines_the_rows_only_its_frame_or_nothing() {
         let d = doc(vec![Block::Table(Table {
             col_widths: vec![100.0, 100.0, 100.0],
             borders,
+            cell_padding: None,
             rows: rows.into_iter().map(|cells| Row { cells }).collect(),
         })]);
         let l = lay(&d);
@@ -1821,6 +1827,7 @@ fn arb_block() -> impl Strategy<Value = Block> {
                     Block::Table(Table {
                         col_widths: vec![],
                         borders: None,
+                        cell_padding: None,
                         rows: rows
                             .into_iter()
                             .map(|cells| Row {
@@ -1966,4 +1973,29 @@ proptest! {
             Ok(())
         })?;
     }
+}
+
+#[test]
+fn cell_padding_moves_the_content_in_and_makes_the_row_taller() {
+    let laid = |cell_padding| {
+        let rows = vec![Row { cells: vec![cell("а")] }];
+        let l = lay(&doc(vec![Block::Table(Table { col_widths: vec![100.0], borders: None, cell_padding, rows })]));
+        let (page, line) = (
+            l.pages[0].cells[0],
+            l.pages[0].entries.iter().find_map(|e| match e {
+                Entry::Line(pl) => Some((pl.x, pl.y, pl.line.height)),
+                _ => None,
+            }),
+        );
+        (page, line.expect("a line in the cell"))
+    };
+    let (plain, plain_line) = laid(None);
+    assert!((plain_line.0 - (plain.x + flow::CELL_PAD_X)).abs() < 0.01);
+    let (wide, line) = laid(Some(CellPadding { x: 20.0, y: 10.0 }));
+    assert!((line.0 - (wide.x + 20.0)).abs() < 0.01);
+    assert!((line.1 - (wide.y + flow::TABLE_BORDER + 10.0)).abs() < 0.01);
+    assert!((wide.h - (line.2 + flow::TABLE_BORDER + 20.0)).abs() < 0.01);
+    // Nonsense falls back to the defaults, an absurd value is bounded.
+    assert_eq!(laid(Some(CellPadding { x: f32::NAN, y: f32::INFINITY })).0, plain);
+    assert!(laid(Some(CellPadding { x: -5.0, y: 1.0e9 })).0.h < 200.0);
 }
