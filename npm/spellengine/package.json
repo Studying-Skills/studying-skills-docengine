@@ -1,6 +1,6 @@
 {
   "name": "@studying-skills/spellengine",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "StudyFlow speller (Rust compiled to WebAssembly): words of a paragraph against Hunspell dictionaries",
   "license": "MIT",
   "type": "module",
