@@ -188,17 +188,25 @@ impl ttf_parser::OutlineBuilder for SinkAdapter<'_> {
     }
 }
 
+/// What a shaping plan was made for: script, language and whether letters may join.
+type PlanKey = (rustybuzz::Script, Option<rustybuzz::Language>, bool);
+
 pub struct Shaper<'a> {
     face: rustybuzz::Face<'a>,
     upm: f32,
     /// Shaping plans by script and language. Making a plan (choosing the font's lookups) costs more than shaping
     /// a short word with it, and a report has two or three scripts.
-    plans: std::cell::RefCell<Vec<(rustybuzz::Script, Option<rustybuzz::Language>, rustybuzz::ShapePlan)>>,
+    plans: std::cell::RefCell<Vec<(PlanKey, rustybuzz::ShapePlan)>>,
 }
 
 impl Shaper<'_> {
     /// Shape left-to-right text with the font's default features (kerning and standard ligatures, as browsers do).
     pub fn shape(&self, text: &str) -> Vec<Glyph> {
+        self.shape_with(text, true)
+    }
+
+    /// Like [`Shaper::shape`]; without `ligatures` every letter keeps its own glyph, as letter-spaced text does.
+    pub fn shape_with(&self, text: &str, ligatures: bool) -> Vec<Glyph> {
         if text.is_empty() {
             return Vec::new();
         }
@@ -208,19 +216,22 @@ impl Shaper<'_> {
         buf.guess_segment_properties();
         let (script, language) = (buf.script(), buf.language());
         let mut plans = self.plans.borrow_mut();
-        let known = plans.iter().position(|(s, l, _)| *s == script && *l == language);
+        let known = plans.iter().position(|((s, l, joined), _)| *s == script && *l == language && *joined == ligatures);
         let index = known.unwrap_or_else(|| {
+            let off = |tag: &[u8; 4]| rustybuzz::Feature::new(ttf_parser::Tag::from_bytes(tag), 0, ..);
+            let apart = [off(b"liga"), off(b"clig")];
+            let features: &[rustybuzz::Feature] = if ligatures { &[] } else { &apart };
             let plan = rustybuzz::ShapePlan::new(
                 &self.face,
                 rustybuzz::Direction::LeftToRight,
                 Some(script),
                 language.as_ref(),
-                &[],
+                features,
             );
-            plans.push((script, language.clone(), plan));
+            plans.push(((script, language.clone(), ligatures), plan));
             plans.len() - 1
         });
-        let Some((_, _, plan)) = plans.get(index) else { return Vec::new() };
+        let Some((_, plan)) = plans.get(index) else { return Vec::new() };
         let out = rustybuzz::shape_with_plan(&self.face, plan, buf);
         out.glyph_infos()
             .iter()

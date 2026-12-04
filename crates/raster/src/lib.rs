@@ -162,7 +162,17 @@ mod tests {
                 p
             })
             .collect();
-        GlyphRun { font: 0, size, origin, color: Color::BLACK, glyphs, text: text.into(), width: x, link: None }
+        GlyphRun {
+            font: 0,
+            size,
+            origin,
+            color: Color::BLACK,
+            glyphs,
+            text: text.into(),
+            width: x,
+            letter_spacing: 0.0,
+            link: None,
+        }
     }
 
     #[test]
