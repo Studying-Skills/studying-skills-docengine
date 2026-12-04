@@ -49,8 +49,9 @@ document.
 3. **Tables**. Column widths are given or come from the content (the longest word is not broken). Cells have the
    default padding or the one the table states (`cellPadding`). A row moves to
    the next page whole; a row taller than a page continues line by line; header rows repeat (they are only
-   painted and have no positions). A table inside a cell moves to the next page row by row together with the cell
-   that holds it. Grid lines: all, between rows only, frame only, or none (`borders`).
+   painted and have no positions). A table inside a cell continues together with the cell that holds it, by the
+   same rules: row by row, a row too tall for a page line by line (rows tied by a spanning cell break between the
+   rows first), and with its own header rows repeated. Grid lines: all, between rows only, frame only, or none (`borders`).
 4. **Footnotes** go to the bottom of the page where their mark stands; a line moves on together with its
    footnote.
 5. **Contents**: the engine builds it from the document's headings, with real page numbers. The same goes for a
@@ -70,7 +71,9 @@ document.
    (`hyphen.rs`, rules for Ukrainian and Russian, no dictionaries). The hyphen is only painted and has no
    position.
 9. **Even-page headers and footers and the watermark** are in `running`; the watermark is painted under
-   everything else.
+   everything else. `running` also states the distance of the header and footer from the sheet edge, the page
+   number format (digits, Roman numerals, letters) and the first page's number; the table of contents prints the
+   same numbers.
 10. **Formatting marks** (`page_with(.., marks)`) are for the screen only: dots in spaces, arrows for tabs and
     forced breaks, ¶ at the end of a paragraph. They never reach the PDF.
 

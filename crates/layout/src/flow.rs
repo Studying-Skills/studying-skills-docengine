@@ -8,6 +8,7 @@
 //! heights and is redone from scratch after every edit, which is what makes the incremental layout equal to the
 //! full one by construction.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use sfdoc_geom::{Rect, cm};
@@ -390,6 +391,14 @@ fn alphabetic(mut n: u32, letters: &[char]) -> String {
     out.iter().rev().collect()
 }
 
+/// The list style numbering nested levels as 1, 1.1, 1.1.1.
+const MULTILEVEL: &str = "multilevel";
+
+/// The marker of a multilevel item from the numbers of the item and of those it is nested in.
+fn outline_marker(numbers: &[u32]) -> String {
+    numbers.iter().map(u32::to_string).collect::<Vec<_>>().join(".")
+}
+
 /// The marker of item `n` (from 1) of a list. The same sequences as the editor's CSS and the DOCX export.
 pub fn list_marker(list: &List, n: u32) -> String {
     const CYRILLIC: [char; 28] = [
@@ -417,6 +426,8 @@ struct Flattener<'a, 'f> {
     out: Vec<FlowItem>,
     footnote_base: u32,
     footnotes: u32,
+    /// Numbers of the enclosing items of a multilevel list, outermost first.
+    outline: Vec<u32>,
     /// Width of the page's text area: footnotes are laid out in it wherever their mark is.
     page_width: f32,
     env: Env<'a>,
@@ -628,14 +639,31 @@ impl Flattener<'_, '_> {
                 Block::List(list) => {
                     let mut at = pos + 1;
                     let (ix, iw) = (x + LIST_INDENT, (width - LIST_INDENT).max(1.0));
+                    // An ordered list without a style of its own nested in a multilevel one is its next level.
+                    let multi = list.style.as_deref() == Some(MULTILEVEL)
+                        || (list.ordered && list.style.is_none() && !self.outline.is_empty());
+                    // Any other list starts afresh: its own sub-lists do not continue the numbers around it.
+                    let around = if multi { Vec::new() } else { std::mem::take(&mut self.outline) };
                     for (i, item) in list.items.iter().enumerate() {
                         #[expect(
                             clippy::cast_possible_truncation,
                             reason = "a list never has anywhere near u32::MAX items"
                         )]
-                        let m = list_marker(list, list.start.saturating_add(i as u32));
+                        let n = list.start.saturating_add(i as u32);
+                        let m = if multi {
+                            self.outline.push(n);
+                            outline_marker(&self.outline)
+                        } else {
+                            list_marker(list, n)
+                        };
                         self.blocks(&item.blocks, Context::ListItem, ix, iw, at + 1, Some(&m))?;
+                        if multi {
+                            self.outline.pop();
+                        }
                         at += 2 + item.blocks.iter().map(Block::size).sum::<u32>();
+                    }
+                    if !multi {
+                        self.outline = around;
                     }
                 }
                 Block::Quote(q) => {
@@ -926,6 +954,7 @@ pub fn flatten(
         out: Vec::new(),
         footnote_base,
         footnotes: 0,
+        outline: Vec::new(),
         page_width: width,
         env,
         has_toc: false,
@@ -1103,18 +1132,25 @@ fn notes_in(items: &[FlowItem]) -> f32 {
 }
 
 /// Where the placement of a cell's (or any box's) content stopped.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Cursor {
     item: usize,
+    /// Next line of a paragraph, or next row of a table.
     line: usize,
     /// Space owed after the last placed item.
     pending: f32,
     started: bool,
+    /// Where every cell of row `line` stopped, when that row of a nested table is being continued line by line.
+    split: Option<Vec<Cursor>>,
 }
+
+/// Less room than this under a cell's top is not worth starting a row in.
+const MIN_ROW_PART: f32 = 20.0;
 
 /// Place `items` from the cursor on, top-down from `y`, while they fit into `room`. With `force` the first piece is
 /// placed even if it does not fit, so a page never stays empty. Returns the height used. `ghost` content is only
-/// drawn: it goes to `running` and holds no positions.
+/// drawn: it goes to `running` and holds no positions. `full` is the most room a continuation on a new page can
+/// offer: a row of a nested table taller than that is broken between its lines.
 #[allow(clippy::too_many_arguments)]
 fn place_some(
     items: &[FlowItem],
@@ -1123,6 +1159,7 @@ fn place_some(
     left: f32,
     y: f32,
     room: f32,
+    full: f32,
     mut force: bool,
     region: u16,
     ghost: bool,
@@ -1218,19 +1255,75 @@ fn place_some(
             }
             FlowItem::Table(t) => {
                 // A table inside a cell goes row by row (`cur.line` is the next row): what does not fit continues
-                // where the cell does. Rows tied by a spanning cell stay together.
+                // where the cell does. Rows tied by a spanning cell stay together. A row too tall for any page is
+                // broken between the lines of its cells.
+                let header_h = t.rows_height(0, t.header_rows);
+                // Continuing: the header rows again, drawn only.
+                if resumed
+                    && header_h > 0.0
+                    && cur.line >= t.header_rows
+                    && (cur.line > t.header_rows || cur.split.is_some())
+                    && used + header_h + t.extra() + MIN_ROW_PART <= room
+                {
+                    place_rows(t, 0, t.header_rows, start, left, y + used, true, page);
+                    used += header_h;
+                }
                 while cur.line < t.rows.len() {
-                    let end = t.group_end(cur.line);
-                    let g = if cur.line == 0 { gap(t.space_before, cur, resumed) } else { 0.0 };
-                    let h = t.rows_height(cur.line, end);
-                    if used + g + h > room + 0.01 && !force {
-                        return used;
+                    let g = if cur.line == 0 && cur.split.is_none() { gap(t.space_before, cur, resumed) } else { 0.0 };
+                    let avail = room - used - g;
+                    if cur.split.is_none() {
+                        let end = t.group_end(cur.line);
+                        let h = t.rows_height(cur.line, end);
+                        let fits = h <= avail + 0.01;
+                        if !fits && !force {
+                            let repeated = if cur.line >= t.header_rows { header_h } else { 0.0 };
+                            if h <= full - repeated + 0.01 || avail < t.extra() + MIN_ROW_PART {
+                                return used;
+                            }
+                        }
+                        // Whole rows; of rows tied together and too tall for what there is, the first one alone.
+                        let first = t.rows_height(cur.line, cur.line + 1);
+                        let whole = if fits {
+                            Some((end, h))
+                        } else if end - cur.line > 1 && first <= avail + 0.01 {
+                            Some((cur.line + 1, first))
+                        } else {
+                            None
+                        };
+                        if let Some((to, height)) = whole {
+                            place_rows(t, cur.line, to, start, left, y + used + g, ghost, page);
+                            used += g + height;
+                            cur.line = to;
+                            cur.started = true;
+                            cur.pending = 0.0;
+                            force = false;
+                            resumed = false;
+                            continue;
+                        }
                     }
-                    place_rows(t, cur.line, end, start, left, y + used + g, ghost, page);
-                    used += g + h;
-                    cur.line = end;
+                    let Some(row) = t.rows.get(cur.line) else { break };
+                    let mut cursors = cur.split.take().unwrap_or_else(|| vec![Cursor::default(); row.cells.len()]);
+                    let (seg, unfinished) = place_row_part(
+                        t,
+                        cur.line,
+                        &mut cursors,
+                        start,
+                        left,
+                        y + used + g,
+                        avail - t.extra(),
+                        full - t.extra(),
+                        force,
+                        ghost,
+                        page,
+                    );
+                    used += g + seg;
                     cur.started = true;
                     cur.pending = 0.0;
+                    if unfinished {
+                        cur.split = Some(cursors);
+                        return used;
+                    }
+                    cur.line += 1;
                     force = false;
                     resumed = false;
                 }
@@ -1241,6 +1334,49 @@ fn place_some(
         }
     }
     used
+}
+
+/// Place the next part of row `r`, its cells continuing from `cursors`, the part's top at `y` and `room` of height
+/// for content. Returns the height of the part and whether the row goes on: then the part reaches down to the end
+/// of the room.
+#[allow(clippy::too_many_arguments)]
+fn place_row_part(
+    t: &TableFlow,
+    r: usize,
+    cursors: &mut [Cursor],
+    start: u32,
+    left: f32,
+    y: f32,
+    room: f32,
+    full: f32,
+    force: bool,
+    ghost: bool,
+    page: &mut PageLayout,
+) -> (f32, bool) {
+    let Some(row) = t.rows.get(r) else { return (0.0, false) };
+    let mut seg = 0.0f32;
+    let mut unfinished = false;
+    let mut regions = Vec::with_capacity(row.cells.len());
+    for (c, cur) in row.cells.iter().zip(cursors.iter_mut()) {
+        // The region's rectangle is set below, once the part's height is known.
+        let region = open_region(Rect::default(), ghost, page);
+        let used = place_some(&c.items, cur, start, left, y + t.content_top(), room, full, force, region, ghost, page);
+        seg = seg.max(used);
+        unfinished |= cur.item < c.items.len();
+        regions.push(region);
+    }
+    seg += t.extra();
+    if unfinished {
+        seg = seg.max(room + t.extra());
+    }
+    for (c, region) in row.cells.iter().zip(regions) {
+        let rect = cell_rect(t, c, left, y, seg);
+        cell_decor(rect, c.background, cell_edges(t, r, c), page);
+        if let Some(slot) = usize::from(region).checked_sub(1).and_then(|i| page.cells.get_mut(i)) {
+            *slot = rect;
+        }
+    }
+    (seg, unfinished)
 }
 
 /// Draw lines `from..to` of a table of contents (title lines first) from `y` down; returns the height used. The
@@ -1386,6 +1522,7 @@ fn place_rows(
                 start,
                 left,
                 top + t.content_top() + down,
+                f32::INFINITY,
                 f32::INFINITY,
                 true,
                 region,
@@ -1625,44 +1762,12 @@ pub fn paginate(page: &PageSetup, flows: &[(u32, Arc<BlockFlow>)]) -> Vec<PageLa
                                 continue;
                             }
                             let fresh = pg.y <= pg.top() + header_h + 0.01;
-                            let bottom = pg.bottom();
+                            let full = page_h - if r >= t.header_rows { header_h } else { 0.0 } - t.extra();
                             let mut seg = 0.0f32;
                             let mut unfinished = false;
                             if let Some(page) = pg.pages.last_mut() {
-                                let mut regions = Vec::with_capacity(row.cells.len());
-                                for (c, cur) in row.cells.iter().zip(cursors.iter_mut()) {
-                                    // The region's rectangle is set below, once the segment's height is known.
-                                    let region = open_region(Rect::default(), false, page);
-                                    let used = place_some(
-                                        &c.items,
-                                        cur,
-                                        *start,
-                                        left,
-                                        y + t.content_top(),
-                                        room,
-                                        fresh,
-                                        region,
-                                        false,
-                                        page,
-                                    );
-                                    seg = seg.max(used);
-                                    unfinished |= cur.item < c.items.len();
-                                    regions.push(region);
-                                }
-                                // A segment that continues reaches the bottom of the page.
-                                seg += t.extra();
-                                if unfinished {
-                                    seg = seg.max(bottom - y);
-                                }
-                                for (c, region) in row.cells.iter().zip(regions) {
-                                    let rect = cell_rect(t, c, left, y, seg);
-                                    cell_decor(rect, c.background, cell_edges(t, r, c), page);
-                                    if let Some(slot) =
-                                        usize::from(region).checked_sub(1).and_then(|i| page.cells.get_mut(i))
-                                    {
-                                        *slot = rect;
-                                    }
-                                }
+                                (seg, unfinished) =
+                                    place_row_part(t, r, &mut cursors, *start, left, y, room, full, fresh, false, page);
                             }
                             pg.y = y + seg;
                             first = false;
@@ -1828,9 +1933,11 @@ fn pos_of(b: &BoxFlow) -> u32 {
 pub fn finish(
     pages: &mut [PageLayout],
     page: &PageSetup,
+    running: &Running,
     headings: &[Heading],
     font: &str,
     sh: &Shapers<'_>,
+    drawn: &mut DrawnLines,
 ) -> Option<()> {
     let left = page.margin_left;
     let width = (page.width - page.margin_left - page.margin_right).max(1.0);
@@ -1868,25 +1975,16 @@ pub fn finish(
             }
         }
     }
-    let style = |align: Align, left: f32| ParaStyle { left, ..ParaStyle::plain(align, 1.5, font, BODY_SIZE, false) };
-    let line_of = |text: &str, st: &ParaStyle, w: f32| -> Option<Option<Line>> {
-        let para = Paragraph { inlines: vec![plain(text, Default::default())], ..Default::default() };
-        let inp = ParaInput {
-            para: &para,
-            style: st,
-            width: w,
-            marker: None,
-            footnote_base: 0,
-            narrow: None,
-            hyphenate: false,
-        };
-        Some(layout_paragraph(&inp, sh)?.into_iter().next())
+    let mut line_of = |text: &str, align: Align, left: f32, width: f32| -> Option<Option<Arc<Line>>> {
+        let shape = Shape { text, font, size: BODY_SIZE, line_height: 1.5, align, left, width, color: None };
+        Some(drawn.lines(&shape, sh)?.into_iter().next())
     };
-    let dot = line_of(".", &style(Align::Left, 0.0), 1.0e4)?.map_or(3.5, |l| l.width).max(0.5);
+    let dot = line_of(".", Align::Left, 0.0, 1.0e4)?.map_or(3.5, |l| l.width).max(0.5);
     for p in pages.iter_mut() {
         for m in std::mem::take(&mut p.toc_marks) {
             let Some(Some(number)) = page_of.get(m.heading).copied() else { continue };
-            let Some(num) = line_of(&number.to_string(), &style(Align::Right, 0.0), m.width)? else { continue };
+            let label = running.page_label(number - 1);
+            let Some(num) = line_of(&label, Align::Right, 0.0, m.width)? else { continue };
             let num_left = m.width - num.width;
             // Dots from the end of the text to the number, ending flush before it.
             let room = num_left - TOC_GAP - (m.text_end + TOC_GAP);
@@ -1899,9 +1997,9 @@ pub fn finish(
                     reason = "count is at least 3.0 and at most MAX_LEADER_DOTS"
                 )]
                 let dots = ".".repeat(count as usize);
-                if let Some(dots) = line_of(&dots, &style(Align::Left, from), 1.0e4)? {
+                if let Some(dots) = line_of(&dots, Align::Left, from, 1.0e4)? {
                     p.running.push(PlacedLine {
-                        line: Arc::new(dots),
+                        line: dots,
                         x: m.x,
                         y: m.y,
                         box_w: m.width,
@@ -1912,7 +2010,7 @@ pub fn finish(
                 }
             }
             p.running.push(PlacedLine {
-                line: Arc::new(num),
+                line: num,
                 x: m.x,
                 y: m.y,
                 box_w: m.width,
@@ -1925,6 +2023,76 @@ pub fn finish(
     Some(())
 }
 
+/// What a line the engine writes itself (header, footer, page number, watermark, contents leader) is shaped from.
+pub struct Shape<'a> {
+    pub text: &'a str,
+    pub font: &'a str,
+    pub size: f32,
+    pub line_height: f32,
+    pub align: Align,
+    pub left: f32,
+    pub width: f32,
+    pub color: Option<Color>,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct ShapeKey {
+    text: String,
+    font: String,
+    /// Size, line height, left edge and width, as bits.
+    lengths: [u32; 4],
+    align: u8,
+    color: Option<Color>,
+}
+
+/// Beyond this many remembered texts the cache starts over: every page number of a long report fits many times.
+const MAX_DRAWN: usize = 4096;
+
+/// The lines the engine writes itself, kept between layouts: they are on every page, and without this every
+/// keystroke shaped all of them again.
+#[derive(Default)]
+pub struct DrawnLines(HashMap<ShapeKey, Vec<Arc<Line>>>);
+
+impl DrawnLines {
+    /// Forget everything, as when the fonts change.
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    fn lines(&mut self, s: &Shape<'_>, sh: &Shapers<'_>) -> Option<Vec<Arc<Line>>> {
+        let key = ShapeKey {
+            text: s.text.to_owned(),
+            font: s.font.to_owned(),
+            lengths: [s.size, s.line_height, s.left, s.width].map(f32::to_bits),
+            align: s.align as u8,
+            color: s.color,
+        };
+        if let Some(found) = self.0.get(&key) {
+            return Some(found.clone());
+        }
+        let para = Paragraph {
+            inlines: vec![plain(s.text, sfdoc_model::Marks { color: s.color, ..Default::default() })],
+            ..Default::default()
+        };
+        let style = ParaStyle { left: s.left, ..ParaStyle::plain(s.align, s.line_height, s.font, s.size, false) };
+        let input = ParaInput {
+            para: &para,
+            style: &style,
+            width: s.width,
+            marker: None,
+            footnote_base: 0,
+            narrow: None,
+            hyphenate: false,
+        };
+        let lines: Vec<Arc<Line>> = layout_paragraph(&input, sh)?.into_iter().map(Arc::new).collect();
+        if self.0.len() >= MAX_DRAWN {
+            self.0.clear();
+        }
+        self.0.insert(key, lines.clone());
+        Some(lines)
+    }
+}
+
 /// Add header and footer lines to every page (not to a title page), and the watermark under all of them.
 pub fn add_running(
     pages: &mut [PageLayout],
@@ -1932,32 +2100,16 @@ pub fn add_running(
     running: &Running,
     font: &str,
     sh: &Shapers<'_>,
+    drawn: &mut DrawnLines,
 ) -> Option<()> {
     let width = (page.width - page.margin_left - page.margin_right).max(1.0);
-    let line = |text: &str, size: f32, align: Align, color: Option<Color>| -> Option<Vec<Line>> {
-        let para = Paragraph {
-            inlines: vec![plain(text, sfdoc_model::Marks { color, ..Default::default() })],
-            ..Default::default()
-        };
-        let style = ParaStyle::plain(align, 1.0, font, size, false);
-        let inp = ParaInput {
-            para: &para,
-            style: &style,
-            width: if color.is_some() { 1.0e5 } else { width },
-            marker: None,
-            footnote_base: 0,
-            narrow: None,
-            hyphenate: false,
-        };
-        layout_paragraph(&inp, sh)
+    let mut line = |text: &str, size: f32, align: Align, color: Option<Color>| -> Option<Vec<Arc<Line>>> {
+        let width = if color.is_some() { 1.0e5 } else { width };
+        drawn.lines(&Shape { text, font, size, line_height: 1.0, align, left: 0.0, width, color }, sh)
     };
     // The header and footer text is the same on every page: laid out once, shared by all.
-    let shared = |text: &str| -> Option<Vec<Arc<Line>>> {
-        Some(if text.is_empty() {
-            Vec::new()
-        } else {
-            line(text, 12.0, Align::Left, None)?.into_iter().map(Arc::new).collect()
-        })
+    let mut shared = |text: &str| -> Option<Vec<Arc<Line>>> {
+        Some(if text.is_empty() { Vec::new() } else { line(text, 12.0, Align::Left, None)? })
     };
     let header = shared(&running.header)?;
     let footer_text = shared(&running.footer)?;
@@ -1976,7 +2128,7 @@ pub fn add_running(
             let probe = line(text, 72.0, Align::Left, Some(WATERMARK_COLOR))?.into_iter().next();
             let natural = probe.map_or(0.0, |l| l.width).max(1.0);
             let size = (72.0 * width * WATERMARK_WIDTH / natural).clamp(WATERMARK_SIZES.0, WATERMARK_SIZES.1);
-            line(text, size, Align::Left, Some(WATERMARK_COLOR))?.into_iter().next().map(Arc::new)
+            line(text, size, Align::Left, Some(WATERMARK_COLOR))?.into_iter().next()
         }
         None => None,
     };
@@ -1995,11 +2147,10 @@ pub fn add_running(
         if i == 0 && running.title_page {
             continue;
         }
-        let even = (i + 1) % 2 == 0;
-        let number = (i + 1).to_string();
-        let numbered = |align: Align| -> Option<Vec<Arc<Line>>> {
-            Some(line(&number, 14.0, align, None)?.into_iter().map(Arc::new).collect())
-        };
+        let even = (running.number_start.unwrap_or(1) as usize).saturating_add(i) % 2 == 0;
+        // Odd and even go by the printed number, as in Word, so a start at 2 begins with an even page.
+        let number = running.page_label(i);
+        let mut numbered = |align: Align| line(&number, 14.0, align, None);
         let place = |lines: Vec<Arc<Line>>, y: f32, p: &mut PageLayout| -> f32 {
             let mut y = y;
             for l in lines {
@@ -2017,9 +2168,13 @@ pub fn add_running(
             }
             y
         };
-        place(if even { header_even.clone() } else { header.clone() }, RUNNING_EDGE, p);
+        let edge = |stated: Option<f32>| {
+            stated.filter(|d| d.is_finite()).map_or(RUNNING_EDGE, |d| d.clamp(0.0, page.height / 2.0))
+        };
+        let top = edge(running.header_distance);
+        place(if even { header_even.clone() } else { header.clone() }, top, p);
         if running.page_number == PageNumber::TopRight {
-            place(numbered(Align::Right)?, RUNNING_EDGE, p);
+            place(numbered(Align::Right)?, top, p);
         }
         // The footer grows upwards from its bottom edge: text first, the number under it.
         let mut footer = if even { footer_even.clone() } else { footer_text.clone() };
@@ -2027,7 +2182,7 @@ pub fn add_running(
             footer.extend(numbered(Align::Center)?);
         }
         let h: f32 = footer.iter().map(|l| l.height).sum();
-        place(footer, page.height - RUNNING_EDGE - h, p);
+        place(footer, page.height - edge(running.footer_distance) - h, p);
     }
     Some(())
 }
