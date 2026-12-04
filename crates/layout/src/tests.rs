@@ -356,6 +356,52 @@ fn footnote_marks_are_numbered_through_the_document() {
 }
 
 #[test]
+fn tab_stops_align_the_text_after_them_and_fill_their_leader() {
+    let tabbed = |text: &str, align: TabAlign, leader: TabLeader| {
+        let props = ParaProps {
+            align: Some(Align::Left),
+            indent_first: Some(0.0),
+            tabs: vec![TabStop { pos: 300.0, align, leader }],
+            ..Default::default()
+        };
+        lay(&doc(vec![Block::Paragraph(Paragraph { props, inlines: vec![t(text)], ..Default::default() })]))
+    };
+    // The left edge and right edge of the text after the tab.
+    let after = |l: &Layout| {
+        let line = &lines(l)[0].1.line;
+        let f = line.frags.last().unwrap();
+        (f.x, f.x + f.carets.last().unwrap())
+    };
+    let (left, right) = after(&tabbed("a\tword", TabAlign::Left, TabLeader::None));
+    let width = right - left;
+    assert!((left - 300.0).abs() < 0.01, "{left}");
+    let (_, right) = after(&tabbed("a\tword", TabAlign::Right, TabLeader::None));
+    assert!((right - 300.0).abs() < 0.01, "{right}");
+    let (left, right) = after(&tabbed("a\tword", TabAlign::Center, TabLeader::None));
+    assert!((f32::midpoint(left, right) - 300.0).abs() < 0.01 && (right - left - width).abs() < 0.01);
+    // A decimal stop: the integer parts end at it, however long they are.
+    let point = |s: &str| {
+        let l = tabbed(s, TabAlign::Decimal, TabLeader::None);
+        let f = lines(&l)[0].1.line.frags.last().unwrap().clone();
+        f.x + f.carets[s.find('.').unwrap() - 2]
+    };
+    assert!((point("a\t7.5") - 300.0).abs() < 0.01 && (point("a\t1234.25") - 300.0).abs() < 0.01);
+    // The leader fills the tab, which still takes one position.
+    let dotted = tabbed("a\t9", TabAlign::Right, TabLeader::Dot);
+    let line = &lines(&dotted)[0].1.line;
+    let leader = line.frags.iter().find_map(|f| match &f.kind {
+        FragKind::Text(t) if t.text.starts_with("..") => Some((f.from, f.to, f.x + t.ink_width, f.x + f.advance)),
+        _ => None,
+    });
+    let (from, to, ink, end) = leader.unwrap();
+    assert!(to == from + 1 && ink <= end + 0.01 && end - ink < 5.0);
+    // Past the last stop the default grid goes on.
+    let two = tabbed("a\tb\tc", TabAlign::Left, TabLeader::None);
+    let last = lines(&two)[0].1.line.frags.last().unwrap().x;
+    assert!(last > 305.0 && last < 340.0, "{last}");
+}
+
+#[test]
 fn a_bordered_and_shaded_paragraph_frames_all_its_lines_without_moving_the_text() {
     let text = "word ".repeat(60);
     let plain = Paragraph { inlines: vec![t(&text)], ..Default::default() };
