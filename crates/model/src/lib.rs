@@ -329,9 +329,66 @@ pub struct ParaProps {
     pub keep_lines: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub page_break_before: bool,
+    /// The paragraph's own tab stops, by position. Past the last one the default grid of tabs goes on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tabs: Vec<TabStop>,
+    /// Lines drawn at the sides of the paragraph's box. They are painted over its spacing and change no positions.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub borders: ParaBorders,
+    /// Fill behind the paragraph's box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shading: Option<Color>,
     /// Preformatted text (code block): no wrapping at spaces is not implied, only the monospace style.
     #[serde(default, skip_serializing_if = "is_false")]
     pub code: bool,
+}
+
+/// A tab stop of a paragraph.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TabStop {
+    /// Distance from the left edge of the text area, in points.
+    pub pos: f32,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub align: TabAlign,
+    /// What fills the space the tab takes.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub leader: TabLeader,
+}
+
+/// How the text after a tab stands at its stop.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TabAlign {
+    #[default]
+    Left,
+    Center,
+    Right,
+    /// The first decimal point or comma stands at the stop.
+    Decimal,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TabLeader {
+    #[default]
+    None,
+    Dot,
+    Hyphen,
+    Underscore,
+}
+
+/// Which sides of a paragraph's box have a line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ParaBorders {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub top: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bottom: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub left: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub right: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -370,6 +427,18 @@ pub struct Marks {
     pub underline: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub strike: bool,
+    /// Two lines under the text; only with `underline`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub double_underline: bool,
+    /// Lower-case letters are drawn as smaller capitals.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub small_caps: bool,
+    /// Every letter is drawn as a capital.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub all_caps: bool,
+    /// Points added after every character (negative to condense).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub letter_spacing: Option<f32>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub code: bool,
     #[serde(default, skip_serializing_if = "is_default")]

@@ -9,7 +9,7 @@ use sfdoc_geom::mm;
 use sfdoc_model::*;
 
 use super::*;
-use crate::para::FragKind;
+use crate::para::{FragKind, Frame};
 
 fn fonts() -> FontSet {
     let mut set = FontSet::new();
@@ -353,6 +353,150 @@ fn footnote_marks_are_numbered_through_the_document() {
     assert_eq!(marks, vec!["1", "2", "3"]);
     // A mark is one position however many digits it shows.
     assert_eq!(d.content_size(), 2 + 4 + 1 + 4 + 1 + 13 + 2 + 4);
+}
+
+#[test]
+fn capitals_letter_spacing_and_a_double_underline_keep_positions() {
+    let run = |marks: Marks| {
+        let text = Inline::Text(Text { text: "fine Text".into(), marks });
+        lay(&doc(vec![Block::Paragraph(Paragraph { inlines: vec![text], ..Default::default() })]))
+    };
+    let texts = |l: &Layout| {
+        lines(l)[0]
+            .1
+            .line
+            .frags
+            .iter()
+            .filter_map(|f| {
+                if let FragKind::Text(t) = &f.kind { Some((t.text.clone(), t.size, f.from, f.to)) } else { None }
+            })
+            .collect::<Vec<_>>()
+    };
+    let plain = run(Marks::default());
+    let all = texts(&run(Marks { all_caps: true, ..Default::default() }));
+    assert_eq!(all.iter().map(|t| t.0.as_str()).collect::<String>(), "FINE TEXT");
+    assert_eq!(all.last().unwrap().3, 9);
+    // Small capitals: the lower-case letters are reduced, the capital and the space are not; the line is as tall.
+    let small = run(Marks { small_caps: true, ..Default::default() });
+    let parts = texts(&small);
+    assert_eq!(parts.iter().map(|t| t.0.as_str()).collect::<String>(), "FINE TEXT");
+    let full = parts.iter().map(|t| t.1).fold(0.0f32, f32::max);
+    assert!(parts.iter().any(|t| t.0 == "T" && t.1 == full));
+    assert!(parts.iter().any(|t| t.0 == "EXT" && t.1 < full));
+    assert_eq!(lines(&small)[0].1.line.height, lines(&plain)[0].1.line.height);
+    // Spacing widens the line by that much per character, and "fi" stays two letters.
+    let spaced = run(Marks { letter_spacing: Some(2.0), ..Default::default() });
+    let widen = lines(&spaced)[0].1.line.width - lines(&plain)[0].1.line.width;
+    assert!(widen > 14.0 && widen < 22.0, "{widen}");
+    let page = spaced.page(0, &fonts()).unwrap();
+    let first = page.items.iter().find_map(|i| if let Item::Glyphs(g) = i { Some(g) } else { None }).unwrap();
+    assert_eq!((first.letter_spacing, first.glyphs.len()), (2.0, first.text.chars().count()));
+    // A double underline is two bars.
+    let bars = |marks: Marks| {
+        run(marks).page(0, &fonts()).unwrap().items.iter().filter(|i| matches!(i, Item::Rect { .. })).count()
+    };
+    let single = bars(Marks { underline: true, ..Default::default() });
+    assert_eq!(bars(Marks { underline: true, double_underline: true, ..Default::default() }), 2 * single);
+}
+
+#[test]
+fn tab_stops_align_the_text_after_them_and_fill_their_leader() {
+    let tabbed = |text: &str, align: TabAlign, leader: TabLeader| {
+        let props = ParaProps {
+            align: Some(Align::Left),
+            indent_first: Some(0.0),
+            tabs: vec![TabStop { pos: 300.0, align, leader }],
+            ..Default::default()
+        };
+        lay(&doc(vec![Block::Paragraph(Paragraph { props, inlines: vec![t(text)], ..Default::default() })]))
+    };
+    // The left edge and right edge of the text after the tab.
+    let after = |l: &Layout| {
+        let line = &lines(l)[0].1.line;
+        let f = line.frags.last().unwrap();
+        (f.x, f.x + f.carets.last().unwrap())
+    };
+    let (left, right) = after(&tabbed("a\tword", TabAlign::Left, TabLeader::None));
+    let width = right - left;
+    assert!((left - 300.0).abs() < 0.01, "{left}");
+    let (_, right) = after(&tabbed("a\tword", TabAlign::Right, TabLeader::None));
+    assert!((right - 300.0).abs() < 0.01, "{right}");
+    let (left, right) = after(&tabbed("a\tword", TabAlign::Center, TabLeader::None));
+    assert!((f32::midpoint(left, right) - 300.0).abs() < 0.01 && (right - left - width).abs() < 0.01);
+    // A decimal stop: the integer parts end at it, however long they are.
+    let point = |s: &str| {
+        let l = tabbed(s, TabAlign::Decimal, TabLeader::None);
+        let f = lines(&l)[0].1.line.frags.last().unwrap().clone();
+        f.x + f.carets[s.find('.').unwrap() - 2]
+    };
+    assert!((point("a\t7.5") - 300.0).abs() < 0.01 && (point("a\t1234.25") - 300.0).abs() < 0.01);
+    // The leader fills the tab, which still takes one position.
+    let dotted = tabbed("a\t9", TabAlign::Right, TabLeader::Dot);
+    let line = &lines(&dotted)[0].1.line;
+    let leader = line.frags.iter().find_map(|f| match &f.kind {
+        FragKind::Text(t) if t.text.starts_with("..") => Some((f.from, f.to, f.x + t.ink_width, f.x + f.advance)),
+        _ => None,
+    });
+    let (from, to, ink, end) = leader.unwrap();
+    assert!(to == from + 1 && ink <= end + 0.01 && end - ink < 5.0);
+    // Past the last stop the default grid goes on.
+    let two = tabbed("a\tb\tc", TabAlign::Left, TabLeader::None);
+    let last = lines(&two)[0].1.line.frags.last().unwrap().x;
+    assert!(last > 305.0 && last < 340.0, "{last}");
+}
+
+#[test]
+fn a_bordered_and_shaded_paragraph_frames_all_its_lines_without_moving_the_text() {
+    let text = "word ".repeat(60);
+    let plain = Paragraph { inlines: vec![t(&text)], ..Default::default() };
+    let boxed = Paragraph {
+        props: ParaProps {
+            borders: ParaBorders { top: true, bottom: true, left: true, right: false },
+            shading: Some(Color::rgb(238, 238, 238)),
+            ..Default::default()
+        },
+        ..plain.clone()
+    };
+    let before = lay(&doc(vec![Block::Paragraph(plain)]));
+    let after = lay(&doc(vec![Block::Paragraph(boxed)]));
+    let places = |l: &Layout| lines(l).iter().map(|(p, line)| (*p, line.y, line.line.from)).collect::<Vec<_>>();
+    assert_eq!(places(&before), places(&after));
+    let frames: Vec<Frame> = lines(&after).iter().filter_map(|(_, l)| l.line.frame).collect();
+    assert!(frames.len() > 2 && frames.len() == lines(&after).len());
+    assert_eq!(frames.iter().filter(|f| f.sides.top).count(), 1);
+    assert_eq!(frames.iter().filter(|f| f.sides.bottom).count(), 1);
+    assert!(frames.iter().all(|f| f.sides.left && !f.sides.right && f.shading.is_some()));
+    let rects =
+        |l: &Layout| l.page(0, &fonts()).unwrap().items.iter().filter(|i| matches!(i, Item::Rect { .. })).count();
+    // Shading and the left side on every line, the top and the bottom once.
+    assert_eq!(rects(&after) - rects(&before), 2 * frames.len() + 2);
+}
+
+#[test]
+fn a_multilevel_list_numbers_nested_items_after_their_parents() {
+    let item = |s: &str, more: Vec<Block>| ListItem { blocks: std::iter::once(para(s)).chain(more).collect() };
+    let list = |style: Option<&str>, start: u32, items: Vec<ListItem>| {
+        Block::List(List { ordered: true, style: style.map(str::to_owned), start, items })
+    };
+    let third = list(None, 1, vec![item("third level", vec![])]);
+    let second = list(None, 1, vec![item("a", vec![]), item("b", vec![third])]);
+    let other = list(Some("decimal-paren"), 1, vec![item("own style", vec![])]);
+    let outer = list(Some("multilevel"), 9, vec![item("nine", vec![second]), item("ten", vec![other])]);
+    // A list of its own after it is not part of the numbering.
+    let l = lay(&doc(vec![outer, list(None, 1, vec![item("plain", vec![])])]));
+    let markers: Vec<(String, f32)> = lines(&l)
+        .iter()
+        .filter_map(|(_, line)| {
+            line.line.frags.first().and_then(|f| match &f.kind {
+                FragKind::Text(t) if f.from == f.to => Some((t.text.clone(), f.x + f.advance)),
+                _ => None,
+            })
+        })
+        .collect();
+    let texts: Vec<&str> = markers.iter().map(|m| m.0.as_str()).collect();
+    assert_eq!(texts, ["9", "9.1", "9.2", "9.2.1", "10", "1)", "1."]);
+    // Even a long marker ends before the text of its item.
+    assert!(markers.iter().all(|m| m.1 <= 0.0), "{markers:?}");
 }
 
 #[test]
@@ -1992,4 +2136,97 @@ fn page_numbers_follow_their_format_start_and_distance_from_the_edge() {
     d.running.number_format = NumberFormat::Decimal;
     d.running.number_start = None;
     assert!(roman > width(&d) + 3.0);
+}
+
+#[test]
+fn headers_page_numbers_and_contents_leaders_are_shaped_once_across_layouts() {
+    let f = fonts();
+    let toc = Block::Leaf(Leaf {
+        kind: LeafKind::Toc,
+        width: 0.0,
+        height: 0.0,
+        data: Some("Зміст".into()),
+        align: None,
+        label: None,
+        list: None,
+        wrap: false,
+    });
+    let mut blocks = vec![toc, heading(1, "Вступ")];
+    blocks.extend(filler(100));
+    let mut d = doc(blocks);
+    d.running.header = "Колонтитул".into();
+    d.running.page_number = PageNumber::BottomCenter;
+    let mut lt = Layouter::new();
+    let before = lt.layout(&d, &f).unwrap();
+    d.replace_blocks(101, 102, vec![para("Інший останній рядок")]).unwrap();
+    lt.replaced(101, 102, 1);
+    let after = lt.layout(&d, &f).unwrap();
+    // The same result as from scratch, out of the very same allocations as before.
+    assert_eq!(after, layout(&d, &f).unwrap());
+    for (a, b) in before.pages.iter().zip(&after.pages) {
+        assert!(!a.running.is_empty() && a.running.len() == b.running.len());
+        assert!(a.running.iter().zip(&b.running).all(|(a, b)| Arc::ptr_eq(&a.line, &b.line)));
+    }
+    // A changed header is shaped anew and never served from what was kept.
+    d.running.header = "Інший".into();
+    assert_eq!(lt.layout(&d, &f).unwrap(), layout(&d, &f).unwrap());
+}
+
+#[test]
+fn a_row_of_a_table_inside_a_cell_taller_than_a_page_continues_line_by_line() {
+    let long: Vec<Block> = (0..80).map(|i| para(&format!("довгий {i}"))).collect();
+    let inner = table(vec![150.0, 60.0], vec![vec![cell_of(long), cell("х")], vec![cell("після"), cell("х")]]);
+    let d = doc(vec![table(vec![250.0, 150.0], vec![vec![cell_of(vec![para("Перед."), inner]), cell("поруч")]])]);
+    let l = lay(&d);
+    assert!(l.pages.len() >= 2, "{} pages", l.pages.len());
+    let bottom = 841.89 - mm(20.0);
+    let texts: Vec<(usize, String)> =
+        lines(&l).iter().map(|(p, pl)| (*p, line_text(pl))).filter(|(_, t)| t.starts_with("довгий ")).collect();
+    assert_eq!(
+        texts.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>(),
+        (0..80).map(|i| format!("довгий {i}")).collect::<Vec<_>>()
+    );
+    assert!(texts.windows(2).all(|w| w[0].0 <= w[1].0));
+    // The row starts under the text above it instead of leaving the first page blank.
+    assert_eq!(texts.first().unwrap().0, 0);
+    assert!(lines(&l).iter().all(|(_, pl)| pl.y + pl.line.height <= bottom + 0.05), "a line below the margin");
+    for p in &l.pages {
+        assert!(p.cells.iter().all(|c| c.bottom() <= bottom + 0.05), "a cell hangs below the page");
+    }
+    // The row after the long one comes once, after its last line.
+    let after: Vec<usize> = lines(&l).iter().filter(|(_, pl)| line_text(pl) == "після").map(|(p, _)| *p).collect();
+    assert_eq!(after, vec![texts.last().unwrap().0]);
+}
+
+#[test]
+fn a_table_inside_a_cell_repeats_its_header_rows_on_the_next_page() {
+    let mut rows = vec![vec![head("Шапка"), head("Б")]];
+    rows.extend((0..60).map(|i| vec![cell(&format!("вкладений {i}")), cell("х")]));
+    let inner = table(vec![150.0, 60.0], rows);
+    let d = doc(vec![table(vec![250.0, 150.0], vec![vec![cell_of(vec![para("Перед."), inner]), cell("поруч")]])]);
+    let l = lay(&d);
+    assert!(l.pages.len() >= 2);
+    let f = fonts();
+    for page in 0..l.pages.len() {
+        let drawn = l.page(page, &f).unwrap();
+        let heads = drawn.items.iter().filter(|i| matches!(i, Item::Glyphs(g) if g.text == "Шапка")).count();
+        assert_eq!(heads, 1, "page {page}");
+    }
+    // The repeats are only painted: the header has its positions once.
+    assert_eq!(lines(&l).iter().filter(|(_, pl)| line_text(pl) == "Шапка").count(), 1);
+}
+
+#[test]
+fn merged_rows_of_a_table_inside_a_cell_taller_than_a_page_break_between_the_rows() {
+    let tall = |tag: &str| cell_of((0..30).map(|i| para(&format!("{tag} {i}"))).collect());
+    let spanning = Cell { rowspan: 2, ..cell("разом") };
+    let inner = table(vec![150.0, 60.0], vec![vec![tall("перший"), spanning], vec![tall("другий")]]);
+    let d = doc(vec![table(vec![250.0, 150.0], vec![vec![cell_of(vec![inner]), cell("поруч")]])]);
+    let l = lay(&d);
+    let bottom = 841.89 - mm(20.0);
+    assert!(l.pages.len() >= 2);
+    assert!(lines(&l).iter().all(|(_, pl)| pl.y + pl.line.height <= bottom + 0.05), "a line below the margin");
+    for tag in ["перший 29", "другий 0", "другий 29", "разом"] {
+        assert_eq!(lines(&l).iter().filter(|(_, pl)| line_text(pl) == tag).count(), 1, "{tag}");
+    }
 }
