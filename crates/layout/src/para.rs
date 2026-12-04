@@ -4,13 +4,14 @@
 //! its own. Painters place each piece separately, so widths agree with the browser to a fraction of a pixel (a line
 //! shaped as one string does not: browsers kern around spaces differently). Lines are filled greedily, as Word does.
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 
 use sfdoc_fonts::{FontId, FontSet, Glyph, Shaper};
 use sfdoc_model::{Align, AtomKind, Color, Inline, Paragraph, utf16_len};
 
 use crate::display::PlacedGlyph;
-use crate::style::{ParaStyle, RunStyle, SCRIPT_SCALE, SUP_RISE, TAB, run_style};
+use crate::style::{ParaStyle, RunStyle, SCRIPT_SCALE, SMALL_CAPS_SCALE, SUP_RISE, TAB, run_style};
 
 /// One shaper per loaded font, made once per layout pass.
 pub struct Shapers<'a> {
@@ -72,7 +73,10 @@ pub struct TextFrag {
     pub color: Color,
     pub background: Option<Color>,
     pub underline: bool,
+    pub double_underline: bool,
     pub strike: bool,
+    /// Points added after every character; the glyphs are already placed with it.
+    pub letter_spacing: f32,
     pub link: Option<String>,
     pub glyphs: Vec<PlacedGlyph>,
     pub text: String,
@@ -124,7 +128,8 @@ fn look_of(height: f32, baseline: f32, descent: f32, frags: &[Frag]) -> u64 {
                 t.rise.to_bits().hash(&mut h);
                 t.color.hash(&mut h);
                 t.background.hash(&mut h);
-                (t.underline, t.strike).hash(&mut h);
+                (t.underline, t.double_underline, t.strike).hash(&mut h);
+                t.letter_spacing.to_bits().hash(&mut h);
                 t.link.hash(&mut h);
             }
             FragKind::Atom { kind, width, height, depth, data } => {
@@ -208,22 +213,39 @@ struct Unit {
     brk: Brk,
 }
 
+/// The capital of a letter, when it is one character that takes as many positions: `ß` stays as it is, so that
+/// positions in the paragraph keep matching the drawn text.
+fn capital(c: char) -> char {
+    let mut upper = c.to_uppercase();
+    match (upper.next(), upper.next()) {
+        (Some(u), None) if u.len_utf16() == c.len_utf16() => u,
+        _ => c,
+    }
+}
+
 fn is_joiner(c: char) -> bool {
     matches!(c, '\u{300}'..='\u{36F}' | '\u{FE00}'..='\u{FE0F}' | '\u{200D}' | '\u{200C}')
 }
 
 /// Caret x for every UTF-16 boundary of `text`, from the glyphs' clusters. Characters sharing a cluster (a ligature,
 /// a letter with a combining mark) divide its width evenly.
-fn carets(text: &str, glyphs: &[Glyph], k: f32) -> (Vec<f32>, Vec<PlacedGlyph>, f32) {
+/// `spacing` is added after every cluster (letter spacing).
+fn carets(text: &str, glyphs: &[Glyph], k: f32, spacing: f32) -> (Vec<f32>, Vec<PlacedGlyph>, f32) {
     let mut placed = Vec::with_capacity(glyphs.len());
     let mut clusters: Vec<(usize, f32)> = Vec::new();
     let mut pen = 0.0f32;
     for g in glyphs {
         if clusters.last().is_none_or(|c| c.0 != g.cluster as usize) {
+            if !clusters.is_empty() {
+                pen += spacing;
+            }
             clusters.push((g.cluster as usize, pen));
         }
         placed.push(PlacedGlyph { id: g.id, cluster: g.cluster, x: pen + g.x_offset * k, y: -g.y_offset * k });
         pen += g.x_advance * k;
+    }
+    if !clusters.is_empty() {
+        pen += spacing;
     }
     clusters.sort_by_key(|c| c.0);
     clusters.push((text.len(), pen));
@@ -259,8 +281,12 @@ impl Builder<'_, '_> {
         let f = self.sh.fonts.get(font)?;
         let m = f.metrics();
         let k = st.size / m.units_per_em;
-        let glyphs = self.sh.get(font)?.shape(text);
-        let (carets, placed, width) = carets(text, &glyphs, k);
+        let shown: Cow<'_, str> =
+            if st.caps { Cow::Owned(text.chars().map(capital).collect()) } else { Cow::Borrowed(text) };
+        let text = shown.as_ref();
+        let glyphs = self.sh.get(font)?.shape_with(text, st.letter_spacing == 0.0);
+        let (carets, placed, width) = carets(text, &glyphs, k, st.letter_spacing);
+        let tall = st.line_size / m.units_per_em;
         let trimmed = text.trim_end_matches(' ');
         #[expect(clippy::cast_possible_truncation, reason = "the spaces trailing one text unit are far below u32::MAX")]
         let trail_spaces = (text.len() - trimmed.len()) as u32;
@@ -273,9 +299,9 @@ impl Builder<'_, '_> {
             trail,
             trail_spaces,
             carets,
-            ascent: m.ascent * k + st.rise,
-            descent: m.descent * k - st.rise,
-            line_h: m.line_height(st.size),
+            ascent: m.ascent * tall + st.rise,
+            descent: m.descent * tall - st.rise,
+            line_h: m.line_height(st.line_size),
             brk,
         })
     }
@@ -285,30 +311,36 @@ impl Builder<'_, '_> {
         let st = self.styles.get(style)?;
         let fonts = self.sh.fonts;
         let primary = fonts.get(st.font)?;
+        // The style of the reduced capitals, which stands right after the style of the run.
+        let reduced = st.small_caps.then_some(style + 1);
         let pick = |c: char| {
-            if c.is_whitespace() || c.is_control() || primary.covers(c) {
+            let small = reduced.filter(|_| c.is_lowercase() && capital(c) != c);
+            let drawn = if st.caps || small.is_some() { capital(c) } else { c };
+            let font = if drawn.is_whitespace() || drawn.is_control() || primary.covers(drawn) {
                 st.font
             } else {
-                fonts.fallback_for(c, st.bold, st.italic).unwrap_or(st.font)
-            }
+                fonts.fallback_for(drawn, st.bold, st.italic).unwrap_or(st.font)
+            };
+            (small.unwrap_or(style), font)
         };
         let mut start = 0;
-        let mut current: Option<FontId> = None;
+        let mut current: Option<(usize, FontId)> = None;
         for (b, c) in text.char_indices() {
-            let font = if is_joiner(c) { current.unwrap_or(st.font) } else { pick(c) };
-            if let Some(cur) = current
-                && cur != font
+            let next = if is_joiner(c) { current.unwrap_or((style, st.font)) } else { pick(c) };
+            if let Some((s, f)) = current
+                && (s, f) != next
             {
                 let part = text.get(start..b)?;
-                out.push_back(self.text_unit(part, style, cur, from, Brk::No)?);
+                out.push_back(self.text_unit(part, s, f, from, Brk::No)?);
                 from += utf16_len(part);
                 start = b;
             }
-            current = Some(font);
+            current = Some(next);
         }
         let part = text.get(start..)?;
         if !part.is_empty() {
-            out.push_back(self.text_unit(part, style, current.unwrap_or(st.font), from, brk)?);
+            let (s, f) = current.unwrap_or((style, st.font));
+            out.push_back(self.text_unit(part, s, f, from, brk)?);
         }
         Some(())
     }
@@ -407,9 +439,18 @@ fn layout_impl(inp: &ParaInput<'_>, sh: &Shapers<'_>, min_content: Option<&mut f
                 if t.text.is_empty() {
                     continue;
                 }
-                b.styles.push(run_style(&t.marks, &style.text, fonts)?);
+                let run = run_style(&t.marks, &style.text, fonts)?;
+                let index = b.styles.len();
+                let reduced = run.small_caps.then(|| RunStyle {
+                    size: run.size * SMALL_CAPS_SCALE,
+                    caps: true,
+                    small_caps: false,
+                    ..run.clone()
+                });
+                b.styles.push(run);
+                b.styles.extend(reduced);
                 s.push_str(&t.text);
-                spans.push((start, s.len(), Span::Text { style: b.styles.len() - 1 }));
+                spans.push((start, s.len(), Span::Text { style: index }));
             }
             Inline::Atom(a) => {
                 // A forced break is a newline for the break algorithm; any other atom behaves like a letter, so it
@@ -457,6 +498,7 @@ fn layout_impl(inp: &ParaInput<'_>, sh: &Shapers<'_>, min_content: Option<&mut f
                                 let mut st = run_style(&sfdoc_model::Marks::default(), &style.text, fonts)?;
                                 st.rise = st.size * SUP_RISE;
                                 st.size *= SCRIPT_SCALE;
+                                st.line_size = st.size;
                                 b.styles.push(st);
                                 footnote_style = Some(b.styles.len() - 1);
                                 b.styles.len() - 1
@@ -575,7 +617,7 @@ fn layout_impl(inp: &ParaInput<'_>, sh: &Shapers<'_>, min_content: Option<&mut f
             {
                 let m = f.metrics();
                 let k = st.size / m.units_per_em;
-                let (_, placed, width) = carets(text, &shaper.shape(text), k);
+                let (_, placed, width) = carets(text, &shaper.shape(text), k, 0.0);
                 ascent = ascent.max(m.ascent * k);
                 descent = descent.max(m.descent * k);
                 natural_h = natural_h.max(m.line_height(st.size));
@@ -594,7 +636,9 @@ fn layout_impl(inp: &ParaInput<'_>, sh: &Shapers<'_>, min_content: Option<&mut f
                         color: st.color,
                         background: None,
                         underline: false,
+                        double_underline: false,
                         strike: false,
+                        letter_spacing: 0.0,
                         link: None,
                         glyphs: placed,
                         text: text.to_owned(),
@@ -630,7 +674,9 @@ fn layout_impl(inp: &ParaInput<'_>, sh: &Shapers<'_>, min_content: Option<&mut f
                         color: s.color,
                         background: s.background,
                         underline: s.underline,
+                        double_underline: s.double_underline,
                         strike: s.strike,
+                        letter_spacing: s.letter_spacing,
                         link: s.link.clone(),
                         glyphs,
                         text,

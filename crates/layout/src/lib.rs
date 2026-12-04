@@ -218,6 +218,7 @@ fn mark_run(c: char, x: f32, baseline: f32, size: f32, fonts: &FontSet) -> Optio
         glyphs,
         text,
         width: pen,
+        letter_spacing: 0.0,
         link: None,
     }))
 }
@@ -291,6 +292,7 @@ fn line_items(l: &PlacedLine, fonts: &FontSet, positions: bool, items: &mut Vec<
                         glyphs: t.glyphs.clone(),
                         text: t.text.clone(),
                         width: f.advance,
+                        letter_spacing: t.letter_spacing,
                         link: t.link.clone(),
                     }));
                 }
@@ -309,6 +311,10 @@ fn line_items(l: &PlacedLine, fonts: &FontSet, positions: bool, items: &mut Vec<
                     };
                     if t.underline {
                         bar(m.underline_offset, m.underline_thickness);
+                    }
+                    if t.double_underline {
+                        // The second line below the first, a line's width apart (at least a point, to stay two on screen).
+                        bar(m.underline_offset + (2.0 * m.underline_thickness).max(1.0 / k), m.underline_thickness);
                     }
                     if t.strike {
                         bar(-m.strikeout_offset, m.strikeout_thickness);
