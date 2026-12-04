@@ -45,6 +45,8 @@ pub struct Layouter {
     cache: Vec<Option<Arc<BlockFlow>>>,
     /// What is known about a block without laying it out; kept as long as the block is.
     meta: Vec<Option<BlockMeta>>,
+    /// Headers, footers, page numbers and contents leaders already shaped.
+    drawn: flow::DrawnLines,
     /// Document-wide settings the cached results were made with.
     styles: sfdoc_model::Styles,
     text: sfdoc_model::TextSetup,
@@ -67,6 +69,7 @@ impl Layouter {
     pub fn clear(&mut self) {
         self.cache.clear();
         self.meta.clear();
+        self.drawn.clear();
     }
 
     /// Mirror of `Document::replace_blocks`: blocks `from..to` were replaced by `count` new ones.
@@ -172,8 +175,9 @@ impl Layouter {
         }
         let font = style::body_font(&doc.styles);
         let mut pages = flow::paginate(&doc.page, &flows);
-        flow::finish(&mut pages, &doc.page, &headings, font, &sh).ok_or(LayoutError::NoFonts)?;
-        flow::add_running(&mut pages, &doc.page, &doc.running, font, &sh).ok_or(LayoutError::NoFonts)?;
+        flow::finish(&mut pages, &doc.page, &headings, font, &sh, &mut self.drawn).ok_or(LayoutError::NoFonts)?;
+        flow::add_running(&mut pages, &doc.page, &doc.running, font, &sh, &mut self.drawn)
+            .ok_or(LayoutError::NoFonts)?;
         Ok(Layout { page: doc.page, pages, content_size: pos })
     }
 }

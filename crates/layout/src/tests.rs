@@ -1967,3 +1967,37 @@ proptest! {
         })?;
     }
 }
+
+#[test]
+fn headers_page_numbers_and_contents_leaders_are_shaped_once_across_layouts() {
+    let f = fonts();
+    let toc = Block::Leaf(Leaf {
+        kind: LeafKind::Toc,
+        width: 0.0,
+        height: 0.0,
+        data: Some("Зміст".into()),
+        align: None,
+        label: None,
+        list: None,
+        wrap: false,
+    });
+    let mut blocks = vec![toc, heading(1, "Вступ")];
+    blocks.extend(filler(100));
+    let mut d = doc(blocks);
+    d.running.header = "Колонтитул".into();
+    d.running.page_number = PageNumber::BottomCenter;
+    let mut lt = Layouter::new();
+    let before = lt.layout(&d, &f).unwrap();
+    d.replace_blocks(101, 102, vec![para("Інший останній рядок")]).unwrap();
+    lt.replaced(101, 102, 1);
+    let after = lt.layout(&d, &f).unwrap();
+    // The same result as from scratch, out of the very same allocations as before.
+    assert_eq!(after, layout(&d, &f).unwrap());
+    for (a, b) in before.pages.iter().zip(&after.pages) {
+        assert!(!a.running.is_empty() && a.running.len() == b.running.len());
+        assert!(a.running.iter().zip(&b.running).all(|(a, b)| Arc::ptr_eq(&a.line, &b.line)));
+    }
+    // A changed header is shaped anew and never served from what was kept.
+    d.running.header = "Інший".into();
+    assert_eq!(lt.layout(&d, &f).unwrap(), layout(&d, &f).unwrap());
+}
