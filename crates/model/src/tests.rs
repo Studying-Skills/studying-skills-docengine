@@ -47,6 +47,7 @@ fn containers_and_leaves_have_their_sizes() {
     let table = Block::Table(Table {
         col_widths: vec![],
         borders: None,
+        cell_padding: None,
         rows: vec![Row { cells: vec![cell("a"), cell("bc")] }],
     });
     // table 2 + row 2 + cell(2 + para 3) + cell(2 + para 4)
@@ -179,6 +180,7 @@ pub(crate) fn arb_block() -> impl Strategy<Value = Block> {
                     Block::Table(Table {
                         col_widths: vec![],
                         borders: None,
+                        cell_padding: None,
                         rows: rows
                             .into_iter()
                             .map(|cells| Row {
