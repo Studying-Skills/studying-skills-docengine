@@ -347,6 +347,18 @@ pub struct Marks {
     pub underline: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub strike: bool,
+    /// Two lines under the text; only with `underline`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub double_underline: bool,
+    /// Lower-case letters are drawn as smaller capitals.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub small_caps: bool,
+    /// Every letter is drawn as a capital.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub all_caps: bool,
+    /// Points added after every character (negative to condense).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub letter_spacing: Option<f32>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub code: bool,
     #[serde(default, skip_serializing_if = "is_default")]

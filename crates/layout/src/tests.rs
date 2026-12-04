@@ -356,6 +356,50 @@ fn footnote_marks_are_numbered_through_the_document() {
 }
 
 #[test]
+fn capitals_letter_spacing_and_a_double_underline_keep_positions() {
+    let run = |marks: Marks| {
+        let text = Inline::Text(Text { text: "fine Text".into(), marks });
+        lay(&doc(vec![Block::Paragraph(Paragraph { inlines: vec![text], ..Default::default() })]))
+    };
+    let texts = |l: &Layout| {
+        lines(l)[0]
+            .1
+            .line
+            .frags
+            .iter()
+            .filter_map(|f| {
+                if let FragKind::Text(t) = &f.kind { Some((t.text.clone(), t.size, f.from, f.to)) } else { None }
+            })
+            .collect::<Vec<_>>()
+    };
+    let plain = run(Marks::default());
+    let all = texts(&run(Marks { all_caps: true, ..Default::default() }));
+    assert_eq!(all.iter().map(|t| t.0.as_str()).collect::<String>(), "FINE TEXT");
+    assert_eq!(all.last().unwrap().3, 9);
+    // Small capitals: the lower-case letters are reduced, the capital and the space are not; the line is as tall.
+    let small = run(Marks { small_caps: true, ..Default::default() });
+    let parts = texts(&small);
+    assert_eq!(parts.iter().map(|t| t.0.as_str()).collect::<String>(), "FINE TEXT");
+    let full = parts.iter().map(|t| t.1).fold(0.0f32, f32::max);
+    assert!(parts.iter().any(|t| t.0 == "T" && t.1 == full));
+    assert!(parts.iter().any(|t| t.0 == "EXT" && t.1 < full));
+    assert_eq!(lines(&small)[0].1.line.height, lines(&plain)[0].1.line.height);
+    // Spacing widens the line by that much per character, and "fi" stays two letters.
+    let spaced = run(Marks { letter_spacing: Some(2.0), ..Default::default() });
+    let widen = lines(&spaced)[0].1.line.width - lines(&plain)[0].1.line.width;
+    assert!(widen > 14.0 && widen < 22.0, "{widen}");
+    let page = spaced.page(0, &fonts()).unwrap();
+    let first = page.items.iter().find_map(|i| if let Item::Glyphs(g) = i { Some(g) } else { None }).unwrap();
+    assert_eq!((first.letter_spacing, first.glyphs.len()), (2.0, first.text.chars().count()));
+    // A double underline is two bars.
+    let bars = |marks: Marks| {
+        run(marks).page(0, &fonts()).unwrap().items.iter().filter(|i| matches!(i, Item::Rect { .. })).count()
+    };
+    let single = bars(Marks { underline: true, ..Default::default() });
+    assert_eq!(bars(Marks { underline: true, double_underline: true, ..Default::default() }), 2 * single);
+}
+
+#[test]
 fn tab_stops_align_the_text_after_them_and_fill_their_leader() {
     let tabbed = |text: &str, align: TabAlign, leader: TabLeader| {
         let props = ParaProps {

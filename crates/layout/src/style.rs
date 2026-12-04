@@ -16,6 +16,8 @@ pub const LINK_COLOR: Color = Color { r: 0x11, g: 0x55, b: 0xcc };
 pub const COMMENT_COLOR: Color = Color { r: 0xff, g: 0xec, b: 0xb0 };
 pub const CODE_BLOCK_COLOR: Color = Color { r: 0xf4, g: 0xf4, b: 0xf4 };
 /// Superscript and subscript: size factor and baseline shift as a share of the base size.
+/// Size of a small capital relative to the text around it.
+pub const SMALL_CAPS_SCALE: f32 = 0.8;
 pub const SCRIPT_SCALE: f32 = 0.65;
 pub const SUP_RISE: f32 = 0.35;
 pub const SUB_DROP: f32 = 0.15;
@@ -274,8 +276,16 @@ pub struct RunStyle {
     pub color: Color,
     pub background: Option<Color>,
     pub underline: bool,
+    pub double_underline: bool,
     pub strike: bool,
     pub link: Option<String>,
+    /// Letters are drawn as capitals.
+    pub caps: bool,
+    /// The run is set in small capitals: its lower-case letters take capitals of a reduced size.
+    pub small_caps: bool,
+    /// Size the line's height is measured with: the size of small capitals does not lower a line.
+    pub line_size: f32,
+    pub letter_spacing: f32,
 }
 
 /// The look of text with `marks` inside a paragraph whose text starts from `base`.
@@ -301,6 +311,11 @@ pub fn run_style(marks: &Marks, base: &TextDefaults, fonts: &FontSet) -> Option<
         color: marks.color.unwrap_or(if link.is_some() { LINK_COLOR } else { Color::BLACK }),
         background: marks.background.or(if marks.comments.is_empty() { None } else { Some(COMMENT_COLOR) }),
         underline: marks.underline || link.is_some(),
+        double_underline: marks.underline && marks.double_underline,
+        caps: marks.all_caps,
+        small_caps: marks.small_caps && !marks.all_caps,
+        line_size: size,
+        letter_spacing: marks.letter_spacing.filter(|v| v.is_finite()).map_or(0.0, |v| v.clamp(-5.0, 50.0)),
         strike: marks.strike,
         link,
     })
