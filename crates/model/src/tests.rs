@@ -47,7 +47,8 @@ fn containers_and_leaves_have_their_sizes() {
     let table = Block::Table(Table {
         col_widths: vec![],
         borders: None,
-        rows: vec![Row { cells: vec![cell("a"), cell("bc")] }],
+        cell_padding: None,
+        rows: vec![Row { cells: vec![cell("a"), cell("bc")], height: None }],
     });
     // table 2 + row 2 + cell(2 + para 3) + cell(2 + para 4)
     assert_eq!(table.size(), 2 + 2 + 5 + 6);
@@ -179,9 +180,11 @@ pub(crate) fn arb_block() -> impl Strategy<Value = Block> {
                     Block::Table(Table {
                         col_widths: vec![],
                         borders: None,
+                        cell_padding: None,
                         rows: rows
                             .into_iter()
                             .map(|cells| Row {
+                                height: None,
                                 cells: cells.into_iter().map(|blocks| Cell { blocks, ..Default::default() }).collect(),
                             })
                             .collect(),
@@ -259,4 +262,14 @@ proptest! {
         prop_assert_eq!(d.locate(before).block_start, before);
         prop_assert_eq!(d.validate(), Ok(()));
     }
+}
+
+#[test]
+fn page_numbers_are_written_in_the_chosen_format() {
+    let all = |f: NumberFormat| [0, 1, 4, 27, 1994, 4000].map(|n| f.write(n));
+    assert_eq!(all(NumberFormat::Decimal), ["0", "1", "4", "27", "1994", "4000"]);
+    assert_eq!(all(NumberFormat::LowerRoman), ["0", "i", "iv", "xxvii", "mcmxciv", "4000"]);
+    assert_eq!(all(NumberFormat::UpperRoman)[4], "MCMXCIV");
+    assert_eq!(all(NumberFormat::LowerLetter), ["0", "a", "d", "aa", "1994", "4000"]);
+    assert_eq!(NumberFormat::UpperLetter.write(52), "ZZ");
 }
