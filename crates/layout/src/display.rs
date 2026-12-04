@@ -41,8 +41,16 @@ pub struct GlyphRun {
     pub text: String,
     /// Width of the run in points, trailing spaces included.
     pub width: f32,
+    /// Points added after every character: a painter that draws `text` itself sets it as its letter spacing.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub letter_spacing: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref, reason = "serde passes the field by reference")]
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
 }
 
 /// A glyph and its offset from the run's origin in points (`y` grows downwards).
