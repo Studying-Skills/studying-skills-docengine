@@ -260,3 +260,13 @@ proptest! {
         prop_assert_eq!(d.validate(), Ok(()));
     }
 }
+
+#[test]
+fn page_numbers_are_written_in_the_chosen_format() {
+    let all = |f: NumberFormat| [0, 1, 4, 27, 1994, 4000].map(|n| f.write(n));
+    assert_eq!(all(NumberFormat::Decimal), ["0", "1", "4", "27", "1994", "4000"]);
+    assert_eq!(all(NumberFormat::LowerRoman), ["0", "i", "iv", "xxvii", "mcmxciv", "4000"]);
+    assert_eq!(all(NumberFormat::UpperRoman)[4], "MCMXCIV");
+    assert_eq!(all(NumberFormat::LowerLetter), ["0", "a", "d", "aa", "1994", "4000"]);
+    assert_eq!(NumberFormat::UpperLetter.write(52), "ZZ");
+}

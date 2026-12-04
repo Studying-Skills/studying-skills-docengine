@@ -1394,6 +1394,7 @@ fn even_pages_may_have_their_own_header_and_footer_and_a_watermark_lies_under_ev
         header_even: Some("Парна".into()),
         footer_even: Some(String::new()),
         watermark: Some("ЧЕРНЕТКА".into()),
+        ..Running::default()
     };
     let l = lay(&d);
     assert_eq!(l.pages.len(), 3);
@@ -1966,4 +1967,29 @@ proptest! {
             Ok(())
         })?;
     }
+}
+
+#[test]
+fn page_numbers_follow_their_format_start_and_distance_from_the_edge() {
+    let mut d = doc(vec![para("Один"), leaf(LeafKind::PageBreak, 0.0, 0.0), para("Два")]);
+    d.running = Running { title_page: false, ..Running::default() };
+    let l = lay(&d);
+    let top = l.pages[0].running[0].y;
+    d.running = Running {
+        title_page: false,
+        number_format: NumberFormat::UpperRoman,
+        number_start: Some(4),
+        header_distance: Some(10.0),
+        ..Running::default()
+    };
+    let l = lay(&d);
+    assert!((l.pages[0].running[0].y - 10.0).abs() < 0.01 && top > 30.0);
+    d.running.header_distance = Some(f32::NAN);
+    assert!((lay(&d).pages[0].running[0].y - top).abs() < 0.01);
+    // The number is as wide as its text: the fourth page in Roman numerals is wider than the first in digits.
+    let width = |d: &Document| lay(d).pages[0].running.last().map_or(0.0, |p| p.line.width);
+    let roman = width(&d);
+    d.running.number_format = NumberFormat::Decimal;
+    d.running.number_start = None;
+    assert!(roman > width(&d) + 3.0);
 }
