@@ -1994,3 +1994,62 @@ proptest! {
         })?;
     }
 }
+
+#[test]
+fn a_row_of_a_table_inside_a_cell_taller_than_a_page_continues_line_by_line() {
+    let long: Vec<Block> = (0..80).map(|i| para(&format!("довгий {i}"))).collect();
+    let inner = table(vec![150.0, 60.0], vec![vec![cell_of(long), cell("х")], vec![cell("після"), cell("х")]]);
+    let d = doc(vec![table(vec![250.0, 150.0], vec![vec![cell_of(vec![para("Перед."), inner]), cell("поруч")]])]);
+    let l = lay(&d);
+    assert!(l.pages.len() >= 2, "{} pages", l.pages.len());
+    let bottom = 841.89 - mm(20.0);
+    let texts: Vec<(usize, String)> =
+        lines(&l).iter().map(|(p, pl)| (*p, line_text(pl))).filter(|(_, t)| t.starts_with("довгий ")).collect();
+    assert_eq!(
+        texts.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>(),
+        (0..80).map(|i| format!("довгий {i}")).collect::<Vec<_>>()
+    );
+    assert!(texts.windows(2).all(|w| w[0].0 <= w[1].0));
+    // The row starts under the text above it instead of leaving the first page blank.
+    assert_eq!(texts.first().unwrap().0, 0);
+    assert!(lines(&l).iter().all(|(_, pl)| pl.y + pl.line.height <= bottom + 0.05), "a line below the margin");
+    for p in &l.pages {
+        assert!(p.cells.iter().all(|c| c.bottom() <= bottom + 0.05), "a cell hangs below the page");
+    }
+    // The row after the long one comes once, after its last line.
+    let after: Vec<usize> = lines(&l).iter().filter(|(_, pl)| line_text(pl) == "після").map(|(p, _)| *p).collect();
+    assert_eq!(after, vec![texts.last().unwrap().0]);
+}
+
+#[test]
+fn a_table_inside_a_cell_repeats_its_header_rows_on_the_next_page() {
+    let mut rows = vec![vec![head("Шапка"), head("Б")]];
+    rows.extend((0..60).map(|i| vec![cell(&format!("вкладений {i}")), cell("х")]));
+    let inner = table(vec![150.0, 60.0], rows);
+    let d = doc(vec![table(vec![250.0, 150.0], vec![vec![cell_of(vec![para("Перед."), inner]), cell("поруч")]])]);
+    let l = lay(&d);
+    assert!(l.pages.len() >= 2);
+    let f = fonts();
+    for page in 0..l.pages.len() {
+        let drawn = l.page(page, &f).unwrap();
+        let heads = drawn.items.iter().filter(|i| matches!(i, Item::Glyphs(g) if g.text == "Шапка")).count();
+        assert_eq!(heads, 1, "page {page}");
+    }
+    // The repeats are only painted: the header has its positions once.
+    assert_eq!(lines(&l).iter().filter(|(_, pl)| line_text(pl) == "Шапка").count(), 1);
+}
+
+#[test]
+fn merged_rows_of_a_table_inside_a_cell_taller_than_a_page_break_between_the_rows() {
+    let tall = |tag: &str| cell_of((0..30).map(|i| para(&format!("{tag} {i}"))).collect());
+    let spanning = Cell { rowspan: 2, ..cell("разом") };
+    let inner = table(vec![150.0, 60.0], vec![vec![tall("перший"), spanning], vec![tall("другий")]]);
+    let d = doc(vec![table(vec![250.0, 150.0], vec![vec![cell_of(vec![inner]), cell("поруч")]])]);
+    let l = lay(&d);
+    let bottom = 841.89 - mm(20.0);
+    assert!(l.pages.len() >= 2);
+    assert!(lines(&l).iter().all(|(_, pl)| pl.y + pl.line.height <= bottom + 0.05), "a line below the margin");
+    for tag in ["перший 29", "другий 0", "другий 29", "разом"] {
+        assert_eq!(lines(&l).iter().filter(|(_, pl)| line_text(pl) == tag).count(), 1, "{tag}");
+    }
+}
