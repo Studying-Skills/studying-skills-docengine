@@ -20,7 +20,7 @@ use sfdoc_model::{Color, Document, LeafKind, ModelError, PageSetup};
 pub use display::{GlyphRun, Item, Object, ObjectKind, Page, PlacedGlyph};
 pub use flow::{BlockFlow, Entry, PageLayout, PlacedBox, PlacedLine};
 pub use geometry::{Caret, PageRect};
-use para::{FragKind, Shapers};
+use para::{FragKind, Frame, Shapers};
 
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum LayoutError {
@@ -45,6 +45,8 @@ pub struct Layouter {
     cache: Vec<Option<Arc<BlockFlow>>>,
     /// What is known about a block without laying it out; kept as long as the block is.
     meta: Vec<Option<BlockMeta>>,
+    /// Headers, footers, page numbers and contents leaders already shaped.
+    drawn: flow::DrawnLines,
     /// Document-wide settings the cached results were made with.
     styles: sfdoc_model::Styles,
     text: sfdoc_model::TextSetup,
@@ -67,6 +69,7 @@ impl Layouter {
     pub fn clear(&mut self) {
         self.cache.clear();
         self.meta.clear();
+        self.drawn.clear();
     }
 
     /// Mirror of `Document::replace_blocks`: blocks `from..to` were replaced by `count` new ones.
@@ -172,8 +175,9 @@ impl Layouter {
         }
         let font = style::body_font(&doc.styles);
         let mut pages = flow::paginate(&doc.page, &flows);
-        flow::finish(&mut pages, &doc.page, &headings, font, &sh).ok_or(LayoutError::NoFonts)?;
-        flow::add_running(&mut pages, &doc.page, &doc.running, font, &sh).ok_or(LayoutError::NoFonts)?;
+        flow::finish(&mut pages, &doc.page, &headings, font, &sh, &mut self.drawn).ok_or(LayoutError::NoFonts)?;
+        flow::add_running(&mut pages, &doc.page, &doc.running, font, &sh, &mut self.drawn)
+            .ok_or(LayoutError::NoFonts)?;
         Ok(Layout { page: doc.page, pages, content_size: pos })
     }
 }
@@ -262,11 +266,33 @@ fn mark_items(l: &PlacedLine, fonts: &FontSet, items: &mut Vec<Item>) {
     }
 }
 
+/// The thickness of paragraph border lines.
+const BORDER_WIDTH: f32 = 0.75;
+
+/// The shading and the border lines of a paragraph, as far as one of its lines paints them.
+fn frame_items(x: f32, y: f32, frame: &Frame, height: f32, items: &mut Vec<Item>) {
+    if let Some(color) = frame.shading {
+        items.push(Item::Rect { rect: Rect::new(x, y, frame.width, height), color });
+    }
+    let mut line = |on: bool, rect: Rect| {
+        if on {
+            items.push(Item::Rect { rect, color: Color::BLACK });
+        }
+    };
+    line(frame.sides.top, Rect::new(x, y, frame.width, BORDER_WIDTH));
+    line(frame.sides.bottom, Rect::new(x, y + height - BORDER_WIDTH, frame.width, BORDER_WIDTH));
+    line(frame.sides.left, Rect::new(x, y, BORDER_WIDTH, height));
+    line(frame.sides.right, Rect::new(x + frame.width - BORDER_WIDTH, y, BORDER_WIDTH, height));
+}
+
 fn line_items(l: &PlacedLine, fonts: &FontSet, positions: bool, items: &mut Vec<Item>) {
     let line = &l.line;
     let baseline = l.y + line.baseline;
     if let Some(bg) = l.background {
         items.push(Item::Rect { rect: Rect::new(l.x, l.y, l.box_w, line.height), color: bg });
+    }
+    if let Some(frame) = &line.frame {
+        frame_items(l.x + frame.x, l.y, frame, line.height, items);
     }
     // Highlights first, so they never cover a neighbour's glyphs.
     for f in &line.frags {
