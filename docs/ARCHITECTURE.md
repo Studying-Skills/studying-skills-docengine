@@ -62,7 +62,9 @@ document.
    `style`) change the default look of their kind of paragraph; the paragraph's own formatting and the text's
    formatting win over them. The body text font is the font of the whole document, including the contents,
    headers, footers and page numbers.
-7. **A picture that text flows around** (`wrap` plus left or right alignment) has no place of its own in the
+7. **A picture that text flows around** (`wrap` plus an alignment or offsets) has no place of its own in the
+   flow. Left and right shorten the lines on that side; a centred picture, or one placed by `offsetX` / `offsetY`,
+   splits the lines beside it into a part before and a part after it (a side narrower than 36 pt stays empty). In the
    flow: the next paragraph carries it and puts it beside its first line. Lines that start above the bottom of the
    picture are shorter by its width; a paragraph that ends earlier hands the remaining height to the next one.
    What does not flow around it (a table, a section heading that starts a new page, another picture) goes below

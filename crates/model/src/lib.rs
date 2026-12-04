@@ -610,9 +610,16 @@ pub struct Leaf {
     /// For a contents block: the list it shows (see `ParaProps::entry_of`); the headings when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub list: Option<String>,
-    /// A picture aligned left or right lets the paragraphs after it flow beside it.
+    /// The paragraphs after a picture flow beside it: on the free side of one aligned left or right, on both sides
+    /// of a centred or offset one.
     #[serde(default, skip_serializing_if = "is_false")]
     pub wrap: bool,
+    /// A wrapped picture placed anywhere: from the left edge of the text area, instead of its alignment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_x: Option<f32>,
+    /// From the top of the paragraph that carries a wrapped picture down to the picture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_y: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -184,13 +184,27 @@ pub struct ParaInput<'a> {
     pub hyphenate: Option<&'a Exceptions>,
 }
 
-/// Lines whose top is above `until` (from the paragraph's top) are shorter by `inset`, on the right or on the left.
+/// Lines beside a picture. Those whose top is above `until` and which reach below `from` (both from the paragraph's
+/// top) either are shorter by `inset`, on the right or on the left, or leave a `hole` free in their middle.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Narrow {
     pub right: bool,
     pub inset: f32,
+    pub from: f32,
     pub until: f32,
+    /// Left and right edge, from the paragraph's left edge, of what the text goes around on both sides.
+    pub hole: Option<(f32, f32)>,
 }
+
+/// A part of a line text may fill: its left edge and width.
+#[derive(Clone, Copy)]
+struct Slot {
+    left: f32,
+    room: f32,
+}
+
+/// Text is not set into a gap narrower than this beside a picture.
+const MIN_SLOT: f32 = 36.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Brk {
@@ -692,40 +706,77 @@ fn layout_impl(inp: &ParaInput<'_>, sh: &Shapers<'_>, min_content: Option<&mut f
     // 4. Fill lines greedily.
     let mut lines: Vec<Line> = Vec::new();
     let mut y = 0.0f32;
-    // A picture beside the line takes its share of the width, on its side.
-    let inset = |y: f32, right: bool| match inp.narrow {
-        Some(n) if n.right == right && y < n.until - 0.01 => n.inset,
-        _ => 0.0,
+    // A picture beside the line takes its share of the width, on its side, or splits the line in two.
+    let line_h = base.2 * style.line_mult;
+    let beside = |y: f32| inp.narrow.filter(|n| y < n.until - 0.01 && y + line_h > n.from + 0.01);
+    let slots = |first: bool, y: f32| -> (Slot, Option<Slot>) {
+        let near = beside(y);
+        let inset = |right: bool| match near {
+            Some(n) if n.hole.is_none() && n.right == right => n.inset,
+            _ => 0.0,
+        };
+        let left = style.left + if first { style.first } else { 0.0 } + inset(false);
+        let end = inp.width - style.right - inset(true);
+        let whole = Slot { left, room: (end - left).max(1.0) };
+        let Some((from, to)) = near.and_then(|n| n.hole) else { return (whole, None) };
+        let before = Slot { left, room: from.min(end) - left };
+        let after = Slot { left: to.max(left), room: end - to.max(left) };
+        match (before.room >= MIN_SLOT, after.room >= MIN_SLOT) {
+            (true, true) => (before, Some(after)),
+            (true, false) => (before, None),
+            (false, true) => (after, None),
+            // No side is wide enough: the wider one takes what it can.
+            (false, false) => {
+                let wider = if before.room > after.room { before } else { after };
+                (Slot { room: wider.room.max(1.0), ..wider }, None)
+            }
+        }
     };
-    let text_left = |first: bool, y: f32| style.left + if first { style.first } else { 0.0 } + inset(y, false);
-    let avail = |first: bool, y: f32| (inp.width - text_left(first, y) - style.right - inset(y, true)).max(1.0);
     let mut current: Vec<Unit> = Vec::new();
+    // Where in `current` the part of the line after the picture begins.
+    let mut split: Option<usize> = None;
     let mut x = 0.0f32;
     let mut content_end = 0u32;
 
-    let finish = |current: &mut Vec<Unit>, hard: bool, lines: &mut Vec<Line>, y: &mut f32, line_from: u32| {
+    let finish = |current: &mut Vec<Unit>,
+                  split: &mut Option<usize>,
+                  hard: bool,
+                  lines: &mut Vec<Line>,
+                  y: &mut f32,
+                  line_from: u32| {
         let first = lines.is_empty();
-        let left = text_left(first, *y);
-        let room = avail(first, *y);
-        let last_trail = current.last().map_or(0.0, |u| u.trail);
-        let natural: f32 = current.iter().map(|u| u.width).sum::<f32>() - last_trail;
-        // Spaces that may stretch: trailing spaces of every unit but the last one on the line.
-        // With tab stops of its own, only what follows the last tab stretches: the tabbed text stays at its stops.
-        let settled = match current.iter().rposition(|u| matches!(u.kind, UnitKind::Tab { .. })) {
-            Some(i) if !style.tabs.is_empty() => i + 1,
-            _ => 0,
+        let (one, two) = slots(first, *y);
+        // The units of each part of the line, and how each part is set: where it starts, how its spaces stretch and
+        // from which of its units on.
+        let cut = split.take().filter(|_| two.is_some()).unwrap_or(current.len());
+        let set = |units: &[Unit], slot: Slot, hard: bool| {
+            let last_trail = units.last().map_or(0.0, |u| u.trail);
+            let natural: f32 = units.iter().map(|u| u.width).sum::<f32>() - last_trail;
+            // Spaces that may stretch: trailing spaces of every unit but the last one of the part.
+            // With tab stops of its own, only what follows the last tab stretches: the tabbed text stays at its stops.
+            let settled = match units.iter().rposition(|u| matches!(u.kind, UnitKind::Tab { .. })) {
+                Some(i) if !style.tabs.is_empty() => i + 1,
+                _ => 0,
+            };
+            let gaps: u32 = units.iter().skip(settled).rev().skip(1).map(|u| u.trail_spaces).sum();
+            let free = (slot.room - natural).max(0.0);
+            let (offset, extra) = match style.align {
+                Align::Left => (0.0, 0.0),
+                Align::Center => (free / 2.0, 0.0),
+                Align::Right => (free, 0.0),
+                // A line that took one word more than fits (see `SHRINK`): its spaces narrow, the last line's too.
+                Align::Justify if gaps > 0 && natural > slot.room => (0.0, (slot.room - natural) / gaps as f32),
+                Align::Justify if !hard && gaps > 0 => (0.0, free / gaps as f32),
+                Align::Justify => (0.0, 0.0),
+            };
+            (slot.left + offset, extra, natural, settled)
         };
-        let gaps: u32 = current.iter().skip(settled).rev().skip(1).map(|u| u.trail_spaces).sum();
-        let free = (room - natural).max(0.0);
-        let (offset, extra) = match style.align {
-            Align::Left => (0.0, 0.0),
-            Align::Center => (free / 2.0, 0.0),
-            Align::Right => (free, 0.0),
-            // A line that took one word more than fits (see `SHRINK`): its spaces narrow, the last line's too.
-            Align::Justify if gaps > 0 && natural > room => (0.0, (room - natural) / gaps as f32),
-            Align::Justify if !hard && gaps > 0 => (0.0, free / gaps as f32),
-            Align::Justify => (0.0, 0.0),
-        };
+        let (head, tail) = current.split_at(cut.min(current.len()));
+        // A part before the picture is filled like any line that goes on.
+        let near = set(head, one, hard && tail.is_empty());
+        let far = two.filter(|_| !tail.is_empty()).map(|slot| set(tail, slot, hard));
+        let line_x = if head.is_empty() { far.map_or(near.0, |f| f.0) } else { near.0 };
+        let line_width = far.map_or(near.2, |f| f.0 + f.2 - line_x);
         let (mut ascent, mut descent, mut natural_h) =
             if current.iter().any(|u| matches!(u.kind, UnitKind::Text { .. })) {
                 (0.0f32, 0.0f32, 0.0f32)
@@ -772,11 +823,17 @@ fn layout_impl(inp: &ParaInput<'_>, sh: &Shapers<'_>, min_content: Option<&mut f
                 });
             }
         }
-        let mut pen = left + offset;
+        let (mut pen, mut extra, mut settled) = (near.0, near.1, near.3);
         let count = current.len();
         let mut to = line_from;
         for (i, u) in current.drain(..).enumerate() {
-            let stretch = if i >= settled && i + 1 < count { extra } else { 0.0 };
+            if i == cut
+                && let Some(f) = far
+            {
+                (pen, extra, settled) = (f.0, f.1, cut + f.3);
+            }
+            // The last unit of a part does not stretch: its spaces hang past the end.
+            let stretch = if i >= settled && i + 1 < count && i + 1 != cut { extra } else { 0.0 };
             let mut carets = u.carets;
             if stretch != 0.0 && u.trail_spaces > 0 {
                 // Each trailing space grows (or narrows) by `stretch`: carets after the k-th space move k times.
@@ -854,8 +911,8 @@ fn layout_impl(inp: &ParaInput<'_>, sh: &Shapers<'_>, min_content: Option<&mut f
             frags,
             from: line_from,
             to,
-            x: left + offset,
-            width: natural,
+            x: line_x,
+            width: line_width,
             hard,
             para_end: false,
         });
@@ -873,12 +930,22 @@ fn layout_impl(inp: &ParaInput<'_>, sh: &Shapers<'_>, min_content: Option<&mut f
             }
         }
         let first = lines.is_empty();
-        let room = avail(first, y);
+        let (one, two) = slots(first, y);
+        let slot = match (split, two) {
+            (Some(_), Some(after)) => after,
+            _ => one,
+        };
+        let room = slot.room;
+        // How much of the part being filled is taken already.
+        let begun = split.unwrap_or(0).min(current.len());
+        let part_empty = current.len() == begun;
+        // The part after the picture is still to be filled.
+        let more = split.is_none() && two.is_some();
         // Tabs get their width from where they land on the line.
         let mut seg_x = x;
         for i in 0..seg.len() {
             if matches!(seg.get(i).map(|u| &u.kind), Some(UnitKind::Tab { .. })) {
-                let abs = text_left(first, y) + seg_x;
+                let abs = slot.left + seg_x;
                 let stop = style.tabs.iter().find(|t| t.pos > abs + 0.1);
                 let width = match stop {
                     Some(t) => {
@@ -909,12 +976,26 @@ fn layout_impl(inp: &ParaInput<'_>, sh: &Shapers<'_>, min_content: Option<&mut f
         let seg_trim = seg_x - seg.last().map_or(0.0, |u| u.trail);
         const EPS: f32 = 0.01;
         // Justified lines may narrow their spaces to take one more word, as Word (2013 and later) does.
-        let squeeze = if style.align == Align::Justify && !current.is_empty() {
-            current.iter().chain(seg.iter().rev().skip(1)).map(squeeze_of).sum::<f32>()
+        let squeeze = if style.align == Align::Justify && !part_empty {
+            current.iter().skip(begun).chain(seg.iter().rev().skip(1)).map(squeeze_of).sum::<f32>()
         } else {
             0.0
         };
-        if seg_trim > room + EPS + squeeze && !current.is_empty() {
+        if seg_trim > room + EPS + squeeze && part_empty && (more || !current.is_empty()) {
+            // Does not fit into an empty part: on to the part after the picture, or else to a fresh line.
+            for u in seg.into_iter().rev() {
+                units.push_front(u);
+            }
+            if more {
+                split = Some(current.len());
+            } else {
+                finish(&mut current, &mut split, false, &mut lines, &mut y, line_from);
+                line_from = content_end;
+            }
+            x = 0.0;
+            continue;
+        }
+        if seg_trim > room + EPS + squeeze && !part_empty {
             // Does not fit after what is already on the line. With hyphenation on, the beginning of the word may:
             // the line then ends with it and a hyphen.
             if let Some(exceptions) = inp.hyphenate
@@ -928,8 +1009,12 @@ fn layout_impl(inp: &ParaInput<'_>, sh: &Shapers<'_>, min_content: Option<&mut f
                 units.push_front(tail);
                 content_end = head.from + head.len;
                 current.push(head);
-                finish(&mut current, false, &mut lines, &mut y, line_from);
-                line_from = content_end;
+                if more {
+                    split = Some(current.len());
+                } else {
+                    finish(&mut current, &mut split, false, &mut lines, &mut y, line_from);
+                    line_from = content_end;
+                }
                 x = 0.0;
                 continue;
             }
@@ -937,12 +1022,16 @@ fn layout_impl(inp: &ParaInput<'_>, sh: &Shapers<'_>, min_content: Option<&mut f
             for u in seg.into_iter().rev() {
                 units.push_front(u);
             }
-            finish(&mut current, false, &mut lines, &mut y, line_from);
-            line_from = content_end;
+            if more {
+                split = Some(current.len());
+            } else {
+                finish(&mut current, &mut split, false, &mut lines, &mut y, line_from);
+                line_from = content_end;
+            }
             x = 0.0;
             continue;
         }
-        if seg_trim > room + EPS && current.is_empty() {
+        if seg_trim > room + EPS && part_empty {
             // Wider than a whole line: put what fits, break inside a word if it comes to that.
             let mut rest: VecDeque<Unit> = seg.into();
             let mut placed_any = false;
@@ -1003,7 +1092,7 @@ fn layout_impl(inp: &ParaInput<'_>, sh: &Shapers<'_>, min_content: Option<&mut f
             for u in rest.into_iter().rev() {
                 units.push_front(u);
             }
-            finish(&mut current, hard, &mut lines, &mut y, line_from);
+            finish(&mut current, &mut split, hard, &mut lines, &mut y, line_from);
             line_from = content_end;
             x = 0.0;
             continue;
@@ -1016,17 +1105,17 @@ fn layout_impl(inp: &ParaInput<'_>, sh: &Shapers<'_>, min_content: Option<&mut f
         current.extend(seg);
         if mandatory {
             let ended_by_newline = current.last().is_some_and(|u| matches!(u.kind, UnitKind::Newline));
-            finish(&mut current, true, &mut lines, &mut y, line_from);
+            finish(&mut current, &mut split, true, &mut lines, &mut y, line_from);
             line_from = content_end;
             x = 0.0;
             // A forced break at the very end leaves an empty last line for the caret to stand on.
             if ended_by_newline && units.is_empty() {
-                finish(&mut current, true, &mut lines, &mut y, line_from);
+                finish(&mut current, &mut split, true, &mut lines, &mut y, line_from);
             }
         }
     }
     if !current.is_empty() || lines.is_empty() {
-        finish(&mut current, true, &mut lines, &mut y, line_from);
+        finish(&mut current, &mut split, true, &mut lines, &mut y, line_from);
     }
     if let Some(last) = lines.last_mut() {
         last.para_end = true;

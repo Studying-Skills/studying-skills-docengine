@@ -65,6 +65,8 @@ fn a_missing_picture_is_reported_and_does_not_stop_the_export() {
         label: None,
         list: None,
         wrap: false,
+        offset_x: None,
+        offset_y: None,
     });
     let doc = Document { blocks: vec![para("до"), image.clone(), image], ..Default::default() };
     let layout = sfdoc_layout::layout(&doc, &f).unwrap();
