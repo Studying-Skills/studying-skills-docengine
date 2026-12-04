@@ -252,6 +252,12 @@ pub struct ParaProps {
     /// The paragraph's own tab stops, by position. Past the last one the default grid of tabs goes on.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tabs: Vec<TabStop>,
+    /// Lines drawn at the sides of the paragraph's box. They are painted over its spacing and change no positions.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub borders: ParaBorders,
+    /// Fill behind the paragraph's box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shading: Option<Color>,
     /// Preformatted text (code block): no wrapping at spaces is not implied, only the monospace style.
     #[serde(default, skip_serializing_if = "is_false")]
     pub code: bool,
@@ -290,6 +296,19 @@ pub enum TabLeader {
     Dot,
     Hyphen,
     Underscore,
+}
+
+/// Which sides of a paragraph's box have a line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ParaBorders {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub top: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bottom: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub left: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub right: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

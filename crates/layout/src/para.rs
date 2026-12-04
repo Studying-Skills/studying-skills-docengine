@@ -7,7 +7,7 @@
 use std::collections::VecDeque;
 
 use sfdoc_fonts::{FontId, FontSet, Glyph, Shaper};
-use sfdoc_model::{Align, AtomKind, Color, Inline, Paragraph, TabAlign, TabLeader, utf16_len};
+use sfdoc_model::{Align, AtomKind, Color, Inline, ParaBorders, Paragraph, TabAlign, TabLeader, utf16_len};
 
 use crate::display::PlacedGlyph;
 use crate::style::{ParaStyle, RunStyle, SCRIPT_SCALE, SUP_RISE, TAB, run_style};
@@ -80,6 +80,20 @@ pub struct TextFrag {
     pub ink_width: f32,
 }
 
+/// The part of a paragraph's border box this line paints: its horizontal extent and the sides that pass by it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Frame {
+    /// Left edge from the left edge of the paragraph's box, and the width.
+    pub x: f32,
+    pub width: f32,
+    /// `top` is set on the first line only, `bottom` on the last.
+    pub sides: ParaBorders,
+    pub shading: Option<Color>,
+}
+
+/// The distance of the left and right border lines from the text.
+const FRAME_PAD: f32 = 4.0;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
     /// Top of the line box from the top of the paragraph.
@@ -99,19 +113,27 @@ pub struct Line {
     pub hard: bool,
     /// The line ends its paragraph.
     pub para_end: bool,
+    /// Borders and shading of the paragraph, if it has any.
+    pub frame: Option<Frame>,
     /// Hash of what the line looks like (not of where it is or which positions it holds): page fingerprints are
     /// made of these, so an unchanged line is hashed once, not on every keystroke.
     pub look: u64,
 }
 
 /// See [`Line::look`].
-fn look_of(height: f32, baseline: f32, descent: f32, frags: &[Frag]) -> u64 {
+fn look_of(height: f32, baseline: f32, descent: f32, frags: &[Frag], frame: Option<&Frame>) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for v in [height, baseline, descent] {
         v.to_bits().hash(&mut h);
     }
     frags.len().hash(&mut h);
+    if let Some(f) = frame {
+        f.x.to_bits().hash(&mut h);
+        f.width.to_bits().hash(&mut h);
+        f.sides.hash(&mut h);
+        f.shading.hash(&mut h);
+    }
     for f in frags {
         f.x.to_bits().hash(&mut h);
         f.advance.to_bits().hash(&mut h);
@@ -186,6 +208,9 @@ enum UnitKind {
     Newline,
     Atom(usize),
 }
+
+/// The least space between a list marker and the left edge of the item's text.
+const MARKER_GAP: f32 = 2.0;
 
 /// How much of their width the spaces of a justified line may give up so that one more word fits.
 const SHRINK: f32 = 0.25;
@@ -661,7 +686,8 @@ fn layout_impl(inp: &ParaInput<'_>, sh: &Shapers<'_>, min_content: Option<&mut f
                 descent = descent.max(m.descent * k);
                 natural_h = natural_h.max(m.line_height(st.size));
                 frags.push(Frag {
-                    x: mx,
+                    // A long marker ("1.1.1") moves further left rather than run into the text.
+                    x: mx.min(-(width + MARKER_GAP)),
                     advance: width,
                     from: line_from,
                     to: line_from,
@@ -744,12 +770,23 @@ fn layout_impl(inp: &ParaInput<'_>, sh: &Shapers<'_>, min_content: Option<&mut f
         let height = (natural_h * style.line_mult).max(ascent + descent);
         // The font's own line gap stays above the text, where Word and LibreOffice keep it.
         let ascent = ascent + (natural_h - ascent - descent).max(0.0);
+        let frame = (style.borders != ParaBorders::default() || style.shading.is_some()).then(|| {
+            // A hanging first line stands inside the box too.
+            let x = style.left + style.first.min(0.0) - FRAME_PAD;
+            Frame {
+                x,
+                width: (inp.width - style.right + FRAME_PAD - x).max(0.0),
+                sides: ParaBorders { top: style.borders.top && first, bottom: false, ..style.borders },
+                shading: style.shading,
+            }
+        });
         lines.push(Line {
             top: *y,
             height,
             baseline: ascent,
             descent,
-            look: look_of(height, ascent, descent, &frags),
+            look: look_of(height, ascent, descent, &frags, frame.as_ref()),
+            frame,
             frags,
             from: line_from,
             to,
@@ -929,6 +966,12 @@ fn layout_impl(inp: &ParaInput<'_>, sh: &Shapers<'_>, min_content: Option<&mut f
     }
     if let Some(last) = lines.last_mut() {
         last.para_end = true;
+        if style.borders.bottom
+            && let Some(frame) = &mut last.frame
+        {
+            frame.sides.bottom = true;
+            last.look = look_of(last.height, last.baseline, last.descent, &last.frags, last.frame.as_ref());
+        }
     }
     Some(lines)
 }
