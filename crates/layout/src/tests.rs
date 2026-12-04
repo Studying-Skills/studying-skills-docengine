@@ -9,7 +9,7 @@ use sfdoc_geom::mm;
 use sfdoc_model::*;
 
 use super::*;
-use crate::para::FragKind;
+use crate::para::{FragKind, Frame};
 
 fn fonts() -> FontSet {
     let mut set = FontSet::new();
@@ -353,6 +353,33 @@ fn footnote_marks_are_numbered_through_the_document() {
     assert_eq!(marks, vec!["1", "2", "3"]);
     // A mark is one position however many digits it shows.
     assert_eq!(d.content_size(), 2 + 4 + 1 + 4 + 1 + 13 + 2 + 4);
+}
+
+#[test]
+fn a_bordered_and_shaded_paragraph_frames_all_its_lines_without_moving_the_text() {
+    let text = "word ".repeat(60);
+    let plain = Paragraph { inlines: vec![t(&text)], ..Default::default() };
+    let boxed = Paragraph {
+        props: ParaProps {
+            borders: ParaBorders { top: true, bottom: true, left: true, right: false },
+            shading: Some(Color::rgb(238, 238, 238)),
+            ..Default::default()
+        },
+        ..plain.clone()
+    };
+    let before = lay(&doc(vec![Block::Paragraph(plain)]));
+    let after = lay(&doc(vec![Block::Paragraph(boxed)]));
+    let places = |l: &Layout| lines(l).iter().map(|(p, line)| (*p, line.y, line.line.from)).collect::<Vec<_>>();
+    assert_eq!(places(&before), places(&after));
+    let frames: Vec<Frame> = lines(&after).iter().filter_map(|(_, l)| l.line.frame).collect();
+    assert!(frames.len() > 2 && frames.len() == lines(&after).len());
+    assert_eq!(frames.iter().filter(|f| f.sides.top).count(), 1);
+    assert_eq!(frames.iter().filter(|f| f.sides.bottom).count(), 1);
+    assert!(frames.iter().all(|f| f.sides.left && !f.sides.right && f.shading.is_some()));
+    let rects =
+        |l: &Layout| l.page(0, &fonts()).unwrap().items.iter().filter(|i| matches!(i, Item::Rect { .. })).count();
+    // Shading and the left side on every line, the top and the bottom once.
+    assert_eq!(rects(&after) - rects(&before), 2 * frames.len() + 2);
 }
 
 #[test]
