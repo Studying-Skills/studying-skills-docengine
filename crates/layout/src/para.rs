@@ -200,6 +200,9 @@ enum UnitKind {
     Atom(usize),
 }
 
+/// The least space between a list marker and the left edge of the item's text.
+const MARKER_GAP: f32 = 2.0;
+
 /// How much of their width the spaces of a justified line may give up so that one more word fits.
 const SHRINK: f32 = 0.25;
 
@@ -602,7 +605,8 @@ fn layout_impl(inp: &ParaInput<'_>, sh: &Shapers<'_>, min_content: Option<&mut f
                 descent = descent.max(m.descent * k);
                 natural_h = natural_h.max(m.line_height(st.size));
                 frags.push(Frag {
-                    x: mx,
+                    // A long marker ("1.1.1") moves further left rather than run into the text.
+                    x: mx.min(-(width + MARKER_GAP)),
                     advance: width,
                     from: line_from,
                     to: line_from,
