@@ -75,12 +75,16 @@ impl Default for Document {
 
 pub type Styles = std::collections::BTreeMap<String, StyleDef>;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TextSetup {
     /// Break long words at the ends of lines (Cyrillic words, by syllable rules).
     #[serde(default, skip_serializing_if = "is_false")]
     pub hyphenate: bool,
+    /// Words with their only allowed break points, marked by hyphens (`al-go-rithm`); a word written without
+    /// hyphens is never broken. They take precedence over the syllable rules.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exceptions: Vec<String>,
 }
 
 /// What a named style changes in the engine's defaults for its kind of paragraph. `None` leaves the default.

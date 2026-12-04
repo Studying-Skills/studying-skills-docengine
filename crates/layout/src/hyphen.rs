@@ -4,6 +4,8 @@
 //! apostrophe with the letter before them, and does not tear «дж» and «дз» apart. Words in other alphabets,
 //! abbreviations in capitals and words with digits are not broken.
 
+use std::collections::HashMap;
+
 fn is_vowel(c: char) -> bool {
     matches!(
         c.to_lowercase().next().unwrap_or(c),
@@ -112,5 +114,60 @@ mod tests {
         assert_eq!(broken("quicksort"), "quicksort");
         assert_eq!(broken("слово2"), "слово2");
         assert_eq!(broken(""), "");
+    }
+}
+
+/// Most entries and the longest word of an exception list: more is a damaged document.
+const MAX_ENTRIES: usize = 5000;
+const MAX_WORD: usize = 100;
+
+/// A letter or apostrophe of a word an exception may name, in any alphabet.
+pub fn is_exception_char(c: char) -> bool {
+    c.is_alphabetic() || is_apostrophe(c)
+}
+
+/// The form words are compared in: lower case, one apostrophe.
+fn folded(c: char) -> impl Iterator<Item = char> {
+    if is_apostrophe(c) { '\''.to_lowercase() } else { c.to_lowercase() }
+}
+
+/// The document's own hyphenation: word → where it may be broken, counted in characters.
+#[derive(Debug, Default)]
+pub struct Exceptions(HashMap<String, Vec<usize>>);
+
+impl Exceptions {
+    pub fn new(entries: &[String]) -> Self {
+        let mut out = HashMap::new();
+        for entry in entries.iter().take(MAX_ENTRIES) {
+            let (mut word, mut cuts, mut length) = (String::new(), Vec::new(), 0usize);
+            for c in entry.trim().chars() {
+                if c == '-' {
+                    if length > 0 && cuts.last() != Some(&length) {
+                        cuts.push(length);
+                    }
+                } else if is_exception_char(c) && length < MAX_WORD {
+                    word.extend(folded(c));
+                    length += 1;
+                } else {
+                    length = 0;
+                    break;
+                }
+            }
+            if length > 0 {
+                cuts.retain(|at| *at < length);
+                out.insert(word, cuts);
+            }
+        }
+        Self(out)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Byte offsets where `word` may be broken, when the list names it.
+    pub fn points(&self, word: &str) -> Option<Vec<usize>> {
+        let cuts = self.0.get(&word.chars().flat_map(folded).collect::<String>())?;
+        Some(cuts.iter().filter_map(|n| word.char_indices().nth(*n).map(|c| c.0)).collect())
     }
 }

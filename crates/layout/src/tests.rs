@@ -1967,3 +1967,32 @@ proptest! {
         })?;
     }
 }
+
+#[test]
+fn listed_words_are_broken_where_the_document_says_or_not_at_all() {
+    let list = |entries: &[&str]| hyphen::Exceptions::new(&entries.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
+    let e = list(&["al-go-ri-thm", "Київ", "п’ят-ниця", "bad word", "-", ""]);
+    assert_eq!(e.points("Algorithm"), Some(vec![2, 4, 6]));
+    assert_eq!(e.points("КИЇВ"), Some(vec![]));
+    assert_eq!(e.points("п'ятниця").map(|p| p.len()), Some(1));
+    assert_eq!(e.points("bad"), None);
+    assert!(list(&["12", "a b"]).is_empty());
+}
+
+#[test]
+fn the_documents_exceptions_win_over_the_syllable_rules() {
+    let ends = |exceptions: &[&str]| {
+        let mut d = doc(vec![Block::Paragraph(Paragraph {
+            props: ParaProps { indent_right: Some(TEXT_W - 150.0), indent_first: Some(0.0), ..Default::default() },
+            inlines: vec![t(&"впорядкування ".repeat(20))],
+            ..Default::default()
+        })]);
+        d.text = TextSetup { hyphenate: true, exceptions: exceptions.iter().map(|s| (*s).to_owned()).collect() };
+        let l = lay(&d);
+        lines(&l).iter().map(|(_, pl)| line_text(pl)).filter(|t| t.ends_with('-')).collect::<Vec<_>>()
+    };
+    assert!(!ends(&[]).is_empty());
+    assert!(ends(&["впорядкування"]).is_empty());
+    let own = ends(&["впо-рядкування"]);
+    assert!(!own.is_empty() && own.iter().all(|t| t.ends_with("впо-")), "{own:?}");
+}

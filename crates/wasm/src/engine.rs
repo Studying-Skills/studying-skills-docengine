@@ -152,7 +152,7 @@ impl Engine {
             version: self.doc.version,
             page: s.page.unwrap_or(self.doc.page),
             running: s.running.unwrap_or_else(|| self.doc.running.clone()),
-            text: s.text.unwrap_or(self.doc.text),
+            text: s.text.unwrap_or_else(|| self.doc.text.clone()),
             styles: s.styles.unwrap_or_else(|| self.doc.styles.clone()),
             blocks: Vec::new(),
         };

@@ -16,6 +16,7 @@ use sfdoc_model::{
     VAlign,
 };
 
+use crate::hyphen::Exceptions;
 use crate::para::{Line, Narrow, ParaInput, Shapers, layout_paragraph};
 use crate::style::{BODY_SIZE, CODE_BLOCK_COLOR, Context, LIST_HANGING, LIST_INDENT, ParaStyle, body_font, para_style};
 
@@ -25,6 +26,8 @@ pub struct Env<'a> {
     pub headings: &'a [Heading],
     pub styles: &'a Styles,
     pub hyphenate: bool,
+    /// The document's own break points.
+    pub exceptions: &'a Exceptions,
     /// Height of the page's text area.
     pub page_height: f32,
 }
@@ -434,7 +437,7 @@ impl Flattener<'_, '_> {
             marker: marker.map(|m| (m, -LIST_HANGING)),
             footnote_base: self.footnote_base + self.footnotes,
             narrow,
-            hyphenate: self.env.hyphenate && !style.code,
+            hyphenate: (self.env.hyphenate && !style.code).then_some(self.env.exceptions),
         };
         let lines = layout_paragraph(&inp, self.sh)?;
         if let (Some(a), Some(n)) = (around, narrow) {
@@ -467,7 +470,7 @@ impl Flattener<'_, '_> {
                             marker: None,
                             footnote_base: 0,
                             narrow: None,
-                            hyphenate: false,
+                            hyphenate: None,
                         };
                         let note_lines: Vec<Arc<Line>> =
                             layout_paragraph(&note_inp, self.sh)?.into_iter().map(Arc::new).collect();
@@ -513,7 +516,7 @@ impl Flattener<'_, '_> {
         let lines_of = |text: &str, style: &ParaStyle, sh: &Shapers<'_>| -> Option<Vec<Arc<Line>>> {
             let para = Paragraph { inlines: vec![plain(text, Default::default())], ..Default::default() };
             let inp =
-                ParaInput { para: &para, style, width, marker: None, footnote_base: 0, narrow: None, hyphenate: false };
+                ParaInput { para: &para, style, width, marker: None, footnote_base: 0, narrow: None, hyphenate: None };
             Some(layout_paragraph(&inp, sh)?.into_iter().map(Arc::new).collect())
         };
         let title = match l.data.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
@@ -551,7 +554,7 @@ impl Flattener<'_, '_> {
                 marker: None,
                 footnote_base: 0,
                 narrow: None,
-                hyphenate: false,
+                hyphenate: None,
             };
             let line = layout_paragraph(&inp, self.sh)?.into_iter().next()?;
             Some((Arc::new(line), x, width))
@@ -1854,7 +1857,7 @@ pub fn finish(
             marker: None,
             footnote_base: 0,
             narrow: None,
-            hyphenate: false,
+            hyphenate: None,
         };
         Some(layout_paragraph(&inp, sh)?.into_iter().next())
     };
@@ -1923,7 +1926,7 @@ pub fn add_running(
             marker: None,
             footnote_base: 0,
             narrow: None,
-            hyphenate: false,
+            hyphenate: None,
         };
         layout_paragraph(&inp, sh)
     };
