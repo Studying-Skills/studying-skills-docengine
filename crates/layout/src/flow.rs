@@ -372,6 +372,14 @@ fn alphabetic(mut n: u32, letters: &[char]) -> String {
     out.iter().rev().collect()
 }
 
+/// The list style numbering nested levels as 1, 1.1, 1.1.1.
+const MULTILEVEL: &str = "multilevel";
+
+/// The marker of a multilevel item from the numbers of the item and of those it is nested in.
+fn outline_marker(numbers: &[u32]) -> String {
+    numbers.iter().map(u32::to_string).collect::<Vec<_>>().join(".")
+}
+
 /// The marker of item `n` (from 1) of a list. The same sequences as the editor's CSS and the DOCX export.
 pub fn list_marker(list: &List, n: u32) -> String {
     const CYRILLIC: [char; 28] = [
@@ -399,6 +407,8 @@ struct Flattener<'a, 'f> {
     out: Vec<FlowItem>,
     footnote_base: u32,
     footnotes: u32,
+    /// Numbers of the enclosing items of a multilevel list, outermost first.
+    outline: Vec<u32>,
     /// Width of the page's text area: footnotes are laid out in it wherever their mark is.
     page_width: f32,
     env: Env<'a>,
@@ -610,14 +620,31 @@ impl Flattener<'_, '_> {
                 Block::List(list) => {
                     let mut at = pos + 1;
                     let (ix, iw) = (x + LIST_INDENT, (width - LIST_INDENT).max(1.0));
+                    // An ordered list without a style of its own nested in a multilevel one is its next level.
+                    let multi = list.style.as_deref() == Some(MULTILEVEL)
+                        || (list.ordered && list.style.is_none() && !self.outline.is_empty());
+                    // Any other list starts afresh: its own sub-lists do not continue the numbers around it.
+                    let around = if multi { Vec::new() } else { std::mem::take(&mut self.outline) };
                     for (i, item) in list.items.iter().enumerate() {
                         #[expect(
                             clippy::cast_possible_truncation,
                             reason = "a list never has anywhere near u32::MAX items"
                         )]
-                        let m = list_marker(list, list.start.saturating_add(i as u32));
+                        let n = list.start.saturating_add(i as u32);
+                        let m = if multi {
+                            self.outline.push(n);
+                            outline_marker(&self.outline)
+                        } else {
+                            list_marker(list, n)
+                        };
                         self.blocks(&item.blocks, Context::ListItem, ix, iw, at + 1, Some(&m))?;
+                        if multi {
+                            self.outline.pop();
+                        }
                         at += 2 + item.blocks.iter().map(Block::size).sum::<u32>();
+                    }
+                    if !multi {
+                        self.outline = around;
                     }
                 }
                 Block::Quote(q) => {
@@ -902,6 +929,7 @@ pub fn flatten(
         out: Vec::new(),
         footnote_base,
         footnotes: 0,
+        outline: Vec::new(),
         page_width: width,
         env,
         has_toc: false,
