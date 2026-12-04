@@ -1,6 +1,6 @@
 {
   "name": "@studying-skills/docengine",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "StudyFlow document layout engine (Rust compiled to WebAssembly): document to lines, pages, display list and PDF",
   "license": "MIT",
   "type": "module",
