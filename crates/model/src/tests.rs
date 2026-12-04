@@ -9,7 +9,18 @@ fn para(s: &str) -> Block {
     Block::Paragraph(Paragraph { inlines: if s.is_empty() { vec![] } else { vec![text(s)] }, ..Default::default() })
 }
 fn leaf(kind: LeafKind) -> Block {
-    Block::Leaf(Leaf { kind, width: 0.0, height: 0.0, data: None, align: None, label: None, list: None, wrap: false })
+    Block::Leaf(Leaf {
+        kind,
+        width: 0.0,
+        height: 0.0,
+        data: None,
+        align: None,
+        label: None,
+        list: None,
+        wrap: false,
+        offset_x: None,
+        offset_y: None,
+    })
 }
 fn doc(blocks: Vec<Block>) -> Document {
     Document { blocks, ..Default::default() }
@@ -113,6 +124,8 @@ fn invalid_documents_are_rejected_not_laid_out() {
         label: None,
         list: None,
         wrap: false,
+        offset_x: None,
+        offset_y: None,
     });
     assert!(matches!(d.replace_blocks(0, 0, vec![nan]), Err(ModelError::Invalid(_))));
     assert!(d.blocks.is_empty());

@@ -45,8 +45,12 @@ pub struct Around {
     pub right: bool,
     /// Width the picture takes from the lines beside it, gap included.
     pub inset: f32,
-    /// Height still to pass, from the bottom of the previous paragraph.
+    /// Height still to pass, from the bottom of the previous paragraph, to where the picture ends.
     pub remaining: f32,
+    /// Height still to pass to where the picture begins.
+    pub from: f32,
+    /// A picture with text on both sides: the edges, gaps included, that lines leave free, from the left of the text area.
+    pub hole: Option<(f32, f32)>,
     /// Space after the previous paragraph.
     pub after: f32,
     /// The picture itself, for the first paragraph: it is placed with that paragraph's first line.
@@ -56,32 +60,44 @@ pub struct Around {
 /// The floating picture `block` makes in a text area `width` wide, if it is one.
 pub fn float_of(block: &Block, width: f32, page_height: f32) -> Option<Around> {
     let Block::Leaf(l) = block else { return None };
-    let right = match l.align {
-        Some(Align::Right) => true,
-        Some(Align::Left) => false,
-        _ => return None,
-    };
     if l.kind != LeafKind::Image || !l.wrap || l.width <= 0.0 || l.height <= 0.0 {
         return None;
     }
     if l.width > width * FLOAT_MAX_WIDTH || l.height > page_height * FLOAT_MAX_HEIGHT {
         return None;
     }
+    let stated = |v: Option<f32>| v.filter(|v| v.is_finite());
+    let (offset_x, offset_y) = (stated(l.offset_x), stated(l.offset_y));
+    // An unaligned picture without an offset is not a floating one: it stands alone, as always.
+    let aligned = match l.align {
+        Some(Align::Right) => width - l.width,
+        Some(Align::Left) => 0.0,
+        Some(Align::Center) => (width - l.width) / 2.0,
+        _ if offset_x.is_some() || offset_y.is_some() => (width - l.width) / 2.0,
+        _ => return None,
+    };
+    let x = offset_x.map_or(aligned, |x| x.clamp(0.0, (width - l.width).max(0.0)));
+    let drop = offset_y.map_or(0.0, |y| y.clamp(0.0, (page_height - l.height).max(0.0)));
+    // Left or right at the paragraph's top takes one side off the lines; anything else is gone around.
+    let side = offset_x.is_none() && offset_y.is_none() && matches!(l.align, Some(Align::Left | Align::Right));
     let float = BoxFlow {
         pos: 0,
         kind: l.kind,
-        x: if right { width - l.width } else { 0.0 },
+        x,
         w: l.width,
         h: l.height,
         space_before: 0.0,
         space_after: 0.0,
         data: l.data.clone(),
         label: None,
+        drop,
     };
     Some(Around {
-        right,
+        right: l.align == Some(Align::Right),
         inset: l.width + FLOAT_GAP,
-        remaining: l.height + FLOAT_GAP / 2.0,
+        remaining: drop + l.height + FLOAT_GAP / 2.0,
+        from: (drop - FLOAT_GAP / 2.0).max(0.0),
+        hole: (!side).then_some((x - FLOAT_GAP, x + l.width + FLOAT_GAP)),
         after: 0.0,
         float: Some(float),
     })
@@ -296,6 +312,8 @@ pub struct BoxFlow {
     /// A line drawn level with the middle of the box and holding no positions (an equation number), with the left
     /// edge and the width of the text area it is aligned in.
     pub label: Option<(Arc<Line>, f32, f32)>,
+    /// A floating picture: how far below the top of its paragraph it stands.
+    pub drop: f32,
 }
 
 impl BoxFlow {
@@ -425,7 +443,15 @@ impl Flattener<'_, '_> {
         let narrow = around.and_then(|a| {
             let lead = if a.float.is_some() { 0.0 } else { a.after.max(style.space_before) };
             let until = a.remaining - lead;
-            (until > 0.0).then_some(Narrow { right: a.right, inset: a.inset, until })
+            // The hole is stated for the text area; the paragraph's box may start further in.
+            let hole = a.hole.map(|(l, r)| (l - x, r - x));
+            (until > 0.0).then_some(Narrow {
+                right: a.right,
+                inset: a.inset,
+                from: (a.from - lead).max(0.0),
+                until,
+                hole,
+            })
         });
         let inp = ParaInput {
             para: p,
@@ -438,9 +464,12 @@ impl Flattener<'_, '_> {
         };
         let lines = layout_paragraph(&inp, self.sh)?;
         if let (Some(a), Some(n)) = (around, narrow) {
-            let left = n.until - lines.iter().map(|l| l.height).sum::<f32>();
+            let taken = lines.iter().map(|l| l.height).sum::<f32>();
+            let left = n.until - taken;
             if left > 0.0 {
-                self.around_out = Some(Around { remaining: left, after: style.space_after, float: None, ..a.clone() });
+                let from = (n.from - taken).max(0.0);
+                self.around_out =
+                    Some(Around { remaining: left, from, after: style.space_after, float: None, ..a.clone() });
             }
         }
         // Footnotes: which line carries each mark, and the note's text laid out for the bottom of the page.
@@ -575,6 +604,7 @@ impl Flattener<'_, '_> {
                 space_after: gap,
                 data: l.data.clone(),
                 label: if centre { label.clone() } else { None },
+                drop: 0.0,
             }
         };
         let item = match l.kind {
@@ -1707,7 +1737,7 @@ pub fn paginate(page: &PageSetup, flows: &[(u32, Arc<BlockFlow>)]) -> Vec<PageLa
                 // A picture beside the first lines needs its whole height on this page.
                 if let Some(f) = &p.float
                     && !pg.at_top()
-                    && pg.y + pg.gap(p.space_before) + f.h > pg.bottom() + 0.01
+                    && pg.y + pg.gap(p.space_before) + f.drop + f.h > pg.bottom() + 0.01
                 {
                     pg.new_page();
                 }
@@ -1759,13 +1789,13 @@ pub fn paginate(page: &PageSetup, flows: &[(u32, Arc<BlockFlow>)]) -> Vec<PageLa
                         && let Some(f) = &p.float
                     {
                         pg.push(Entry::Box(PlacedBox {
-                            rect: Rect::new(left + f.x, y, f.w, f.h),
+                            rect: Rect::new(left + f.x, y + f.drop, f.w, f.h),
                             pos: (start + p.pos).saturating_sub(2),
                             kind: f.kind,
                             data: f.data.clone(),
                             region: 0,
                         }));
-                        pg.float_bottom = y + f.h;
+                        pg.float_bottom = y + f.drop + f.h;
                     }
                     for (i, l) in p.lines.iter().enumerate().skip(next).take(fit) {
                         pg.push(Entry::Line(PlacedLine {

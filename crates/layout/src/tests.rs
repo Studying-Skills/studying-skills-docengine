@@ -36,7 +36,18 @@ fn heading(level: u8, s: &str) -> Block {
     Block::Paragraph(Paragraph { level, inlines: vec![t(s)], ..Default::default() })
 }
 fn leaf(kind: LeafKind, width: f32, height: f32) -> Block {
-    Block::Leaf(Leaf { kind, width, height, data: None, align: None, label: None, list: None, wrap: false })
+    Block::Leaf(Leaf {
+        kind,
+        width,
+        height,
+        data: None,
+        align: None,
+        label: None,
+        list: None,
+        wrap: false,
+        offset_x: None,
+        offset_y: None,
+    })
 }
 fn doc(blocks: Vec<Block>) -> Document {
     Document { blocks, ..Default::default() }
@@ -837,6 +848,8 @@ fn a_picture_stands_left_centred_or_right_and_a_formula_carries_its_number_at_th
             label: None,
             list: None,
             wrap: false,
+            offset_x: None,
+            offset_y: None,
         })
     };
     let formula = Block::Leaf(Leaf {
@@ -848,6 +861,8 @@ fn a_picture_stands_left_centred_or_right_and_a_formula_carries_its_number_at_th
         label: Some("(12)".into()),
         list: None,
         wrap: false,
+        offset_x: None,
+        offset_y: None,
     });
     let d = doc(vec![pic(None), pic(Some(Align::Left)), pic(Some(Align::Right)), formula, para("Після.")]);
     let l = lay(&d);
@@ -1170,6 +1185,8 @@ fn picture(w: f32, h: f32, align: Align, wrap: bool) -> Block {
         label: None,
         list: None,
         wrap,
+        offset_x: None,
+        offset_y: None,
     })
 }
 
@@ -1440,6 +1457,8 @@ fn a_list_of_figures_shows_the_captions_of_its_list_with_their_pages() {
             label: None,
             list: Some(list.into()),
             wrap: false,
+            offset_x: None,
+            offset_y: None,
         })
     };
     let mut blocks = vec![toc("Зміст"), list_of("figure", "Рисунки"), list_of("table", "Таблиці")];
@@ -1652,6 +1671,8 @@ fn toc(title: &str) -> Block {
         label: None,
         list: None,
         wrap: false,
+        offset_x: None,
+        offset_y: None,
     })
 }
 
@@ -1793,15 +1814,25 @@ fn arb_block() -> impl Strategy<Value = Block> {
             align: None,
             label: None,
             list: None,
-            wrap: false
+            wrap: false,
+            offset_x: None,
+            offset_y: None,
         })),
         (20.0f32..700.0, 20.0f32..900.0).prop_map(|(w, h)| leaf(LeafKind::Image, w, h)),
-        (40.0f32..260.0, 30.0f32..400.0, any::<bool>()).prop_map(|(w, h, right)| picture(
-            w,
-            h,
-            if right { Align::Right } else { Align::Left },
-            true
-        )),
+        (
+            40.0f32..260.0,
+            30.0f32..400.0,
+            prop_oneof![Just(Align::Left), Just(Align::Center), Just(Align::Right)],
+            proptest::option::of(-20.0f32..500.0),
+            proptest::option::of(-20.0f32..900.0),
+        )
+            .prop_map(|(w, h, align, x, y)| {
+                let mut block = picture(w, h, align, true);
+                if let Block::Leaf(l) = &mut block {
+                    (l.offset_x, l.offset_y) = (x, y);
+                }
+                block
+            }),
     ];
     prop_oneof![8 => p, 3 => l].prop_recursive(2, 12, 3, |inner| {
         prop_oneof![
@@ -1966,4 +1997,88 @@ proptest! {
             Ok(())
         })?;
     }
+}
+
+/// A wrapped 150 × 60 picture before a long justified paragraph, in the default text area.
+fn wrapped_picture(align: Option<Align>, offset_x: Option<f32>, offset_y: Option<f32>) -> Layout {
+    let picture = Block::Leaf(Leaf {
+        kind: LeafKind::Image,
+        width: 150.0,
+        height: 60.0,
+        data: None,
+        align,
+        label: None,
+        list: None,
+        wrap: true,
+        offset_x,
+        offset_y,
+    });
+    lay(&doc(vec![picture, para(&LOREM.repeat(3))]))
+}
+
+/// No piece of text lies over the picture.
+fn text_goes_around(l: &Layout) {
+    let picture = boxes(l)[0].1.rect;
+    for (_, pl) in lines(l) {
+        for f in &pl.line.frags {
+            let (a, b) = (pl.x + f.x, pl.x + f.x + f.advance);
+            let level = pl.y + pl.line.baseline > picture.y + 0.01 && pl.y < picture.bottom();
+            let ink = !matches!(f.kind, FragKind::Space);
+            assert!(!level || !ink || a >= picture.right() - 0.01 || b <= picture.x + 6.0, "{a}..{b} over {picture:?}");
+        }
+    }
+}
+
+/// The lines that have words on both sides of the picture.
+fn lines_on_both_sides(l: &Layout) -> usize {
+    let picture = boxes(l)[0].1.rect;
+    lines(l)
+        .iter()
+        .filter(|(_, pl)| {
+            pl.line.frags.iter().any(|f| pl.x + f.x < picture.x - 1.0)
+                && pl.line.frags.iter().any(|f| pl.x + f.x > picture.right())
+                && pl.y < picture.bottom()
+                && pl.y + pl.line.height > picture.y
+        })
+        .count()
+}
+
+#[test]
+fn a_centred_wrapped_picture_has_text_on_both_sides() {
+    let l = wrapped_picture(Some(Align::Center), None, None);
+    let picture = boxes(&l)[0].1.rect;
+    assert!((picture.x - (LEFT + (TEXT_W - 150.0) / 2.0)).abs() < 0.01);
+    assert!(lines_on_both_sides(&l) >= 2);
+    text_goes_around(&l);
+    // Positions run on through both parts and into the lines below.
+    for pair in lines(&l).windows(2) {
+        assert_eq!(pair[1].1.line.from, pair[0].1.line.to);
+    }
+    // Under the picture the lines are whole again.
+    let below = lines(&l).into_iter().filter(|(_, pl)| pl.y > picture.bottom() + 10.0).collect::<Vec<_>>();
+    assert!(below.iter().any(|(_, pl)| pl.line.width > TEXT_W - 8.0));
+}
+
+#[test]
+fn a_wrapped_picture_stands_where_its_offsets_say_and_lines_above_it_are_whole() {
+    let l = wrapped_picture(None, Some(100.0), Some(50.0));
+    let picture = boxes(&l)[0].1.rect;
+    let first = lines(&l)[0].1.clone();
+    assert!((picture.x - (LEFT + 100.0)).abs() < 0.01);
+    assert!((picture.y - (first.y + 50.0)).abs() < 0.01);
+    // The line above the picture is not split: justified, its last word ends at the right edge of the text.
+    let end = first.line.frags.iter().filter(|f| !matches!(f.kind, FragKind::Space)).map(|f| f.x + f.advance);
+    assert!(end.fold(0.0f32, f32::max) > TEXT_W - 8.0);
+    assert!(lines_on_both_sides(&l) >= 2);
+    text_goes_around(&l);
+    // Offsets beyond the text area and nonsense are brought inside it.
+    let far = wrapped_picture(None, Some(1.0e9), Some(f32::NAN));
+    assert!((boxes(&far)[0].1.rect.right() - (LEFT + TEXT_W)).abs() < 0.01);
+}
+
+#[test]
+fn a_picture_near_an_edge_leaves_only_the_wide_side_to_the_text() {
+    let l = wrapped_picture(None, Some(10.0), None);
+    assert_eq!(lines_on_both_sides(&l), 0);
+    text_goes_around(&l);
 }
