@@ -8,6 +8,7 @@
 //! heights and is redone from scratch after every edit, which is what makes the incremental layout equal to the
 //! full one by construction.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use sfdoc_geom::{Rect, cm};
@@ -1911,6 +1912,7 @@ pub fn finish(
     headings: &[Heading],
     font: &str,
     sh: &Shapers<'_>,
+    drawn: &mut DrawnLines,
 ) -> Option<()> {
     let left = page.margin_left;
     let width = (page.width - page.margin_left - page.margin_right).max(1.0);
@@ -1948,25 +1950,15 @@ pub fn finish(
             }
         }
     }
-    let style = |align: Align, left: f32| ParaStyle { left, ..ParaStyle::plain(align, 1.5, font, BODY_SIZE, false) };
-    let line_of = |text: &str, st: &ParaStyle, w: f32| -> Option<Option<Line>> {
-        let para = Paragraph { inlines: vec![plain(text, Default::default())], ..Default::default() };
-        let inp = ParaInput {
-            para: &para,
-            style: st,
-            width: w,
-            marker: None,
-            footnote_base: 0,
-            narrow: None,
-            hyphenate: false,
-        };
-        Some(layout_paragraph(&inp, sh)?.into_iter().next())
+    let mut line_of = |text: &str, align: Align, left: f32, width: f32| -> Option<Option<Arc<Line>>> {
+        let shape = Shape { text, font, size: BODY_SIZE, line_height: 1.5, align, left, width, color: None };
+        Some(drawn.lines(&shape, sh)?.into_iter().next())
     };
-    let dot = line_of(".", &style(Align::Left, 0.0), 1.0e4)?.map_or(3.5, |l| l.width).max(0.5);
+    let dot = line_of(".", Align::Left, 0.0, 1.0e4)?.map_or(3.5, |l| l.width).max(0.5);
     for p in pages.iter_mut() {
         for m in std::mem::take(&mut p.toc_marks) {
             let Some(Some(number)) = page_of.get(m.heading).copied() else { continue };
-            let Some(num) = line_of(&number.to_string(), &style(Align::Right, 0.0), m.width)? else { continue };
+            let Some(num) = line_of(&number.to_string(), Align::Right, 0.0, m.width)? else { continue };
             let num_left = m.width - num.width;
             // Dots from the end of the text to the number, ending flush before it.
             let room = num_left - TOC_GAP - (m.text_end + TOC_GAP);
@@ -1979,9 +1971,9 @@ pub fn finish(
                     reason = "count is at least 3.0 and at most MAX_LEADER_DOTS"
                 )]
                 let dots = ".".repeat(count as usize);
-                if let Some(dots) = line_of(&dots, &style(Align::Left, from), 1.0e4)? {
+                if let Some(dots) = line_of(&dots, Align::Left, from, 1.0e4)? {
                     p.running.push(PlacedLine {
-                        line: Arc::new(dots),
+                        line: dots,
                         x: m.x,
                         y: m.y,
                         box_w: m.width,
@@ -1992,7 +1984,7 @@ pub fn finish(
                 }
             }
             p.running.push(PlacedLine {
-                line: Arc::new(num),
+                line: num,
                 x: m.x,
                 y: m.y,
                 box_w: m.width,
@@ -2005,6 +1997,76 @@ pub fn finish(
     Some(())
 }
 
+/// What a line the engine writes itself (header, footer, page number, watermark, contents leader) is shaped from.
+pub struct Shape<'a> {
+    pub text: &'a str,
+    pub font: &'a str,
+    pub size: f32,
+    pub line_height: f32,
+    pub align: Align,
+    pub left: f32,
+    pub width: f32,
+    pub color: Option<Color>,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct ShapeKey {
+    text: String,
+    font: String,
+    /// Size, line height, left edge and width, as bits.
+    lengths: [u32; 4],
+    align: u8,
+    color: Option<Color>,
+}
+
+/// Beyond this many remembered texts the cache starts over: every page number of a long report fits many times.
+const MAX_DRAWN: usize = 4096;
+
+/// The lines the engine writes itself, kept between layouts: they are on every page, and without this every
+/// keystroke shaped all of them again.
+#[derive(Default)]
+pub struct DrawnLines(HashMap<ShapeKey, Vec<Arc<Line>>>);
+
+impl DrawnLines {
+    /// Forget everything, as when the fonts change.
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    fn lines(&mut self, s: &Shape<'_>, sh: &Shapers<'_>) -> Option<Vec<Arc<Line>>> {
+        let key = ShapeKey {
+            text: s.text.to_owned(),
+            font: s.font.to_owned(),
+            lengths: [s.size, s.line_height, s.left, s.width].map(f32::to_bits),
+            align: s.align as u8,
+            color: s.color,
+        };
+        if let Some(found) = self.0.get(&key) {
+            return Some(found.clone());
+        }
+        let para = Paragraph {
+            inlines: vec![plain(s.text, sfdoc_model::Marks { color: s.color, ..Default::default() })],
+            ..Default::default()
+        };
+        let style = ParaStyle { left: s.left, ..ParaStyle::plain(s.align, s.line_height, s.font, s.size, false) };
+        let input = ParaInput {
+            para: &para,
+            style: &style,
+            width: s.width,
+            marker: None,
+            footnote_base: 0,
+            narrow: None,
+            hyphenate: false,
+        };
+        let lines: Vec<Arc<Line>> = layout_paragraph(&input, sh)?.into_iter().map(Arc::new).collect();
+        if self.0.len() >= MAX_DRAWN {
+            self.0.clear();
+        }
+        self.0.insert(key, lines.clone());
+        Some(lines)
+    }
+}
+
 /// Add header and footer lines to every page (not to a title page), and the watermark under all of them.
 pub fn add_running(
     pages: &mut [PageLayout],
@@ -2012,32 +2074,16 @@ pub fn add_running(
     running: &Running,
     font: &str,
     sh: &Shapers<'_>,
+    drawn: &mut DrawnLines,
 ) -> Option<()> {
     let width = (page.width - page.margin_left - page.margin_right).max(1.0);
-    let line = |text: &str, size: f32, align: Align, color: Option<Color>| -> Option<Vec<Line>> {
-        let para = Paragraph {
-            inlines: vec![plain(text, sfdoc_model::Marks { color, ..Default::default() })],
-            ..Default::default()
-        };
-        let style = ParaStyle::plain(align, 1.0, font, size, false);
-        let inp = ParaInput {
-            para: &para,
-            style: &style,
-            width: if color.is_some() { 1.0e5 } else { width },
-            marker: None,
-            footnote_base: 0,
-            narrow: None,
-            hyphenate: false,
-        };
-        layout_paragraph(&inp, sh)
+    let mut line = |text: &str, size: f32, align: Align, color: Option<Color>| -> Option<Vec<Arc<Line>>> {
+        let width = if color.is_some() { 1.0e5 } else { width };
+        drawn.lines(&Shape { text, font, size, line_height: 1.0, align, left: 0.0, width, color }, sh)
     };
     // The header and footer text is the same on every page: laid out once, shared by all.
-    let shared = |text: &str| -> Option<Vec<Arc<Line>>> {
-        Some(if text.is_empty() {
-            Vec::new()
-        } else {
-            line(text, 12.0, Align::Left, None)?.into_iter().map(Arc::new).collect()
-        })
+    let mut shared = |text: &str| -> Option<Vec<Arc<Line>>> {
+        Some(if text.is_empty() { Vec::new() } else { line(text, 12.0, Align::Left, None)? })
     };
     let header = shared(&running.header)?;
     let footer_text = shared(&running.footer)?;
@@ -2056,7 +2102,7 @@ pub fn add_running(
             let probe = line(text, 72.0, Align::Left, Some(WATERMARK_COLOR))?.into_iter().next();
             let natural = probe.map_or(0.0, |l| l.width).max(1.0);
             let size = (72.0 * width * WATERMARK_WIDTH / natural).clamp(WATERMARK_SIZES.0, WATERMARK_SIZES.1);
-            line(text, size, Align::Left, Some(WATERMARK_COLOR))?.into_iter().next().map(Arc::new)
+            line(text, size, Align::Left, Some(WATERMARK_COLOR))?.into_iter().next()
         }
         None => None,
     };
@@ -2077,9 +2123,7 @@ pub fn add_running(
         }
         let even = (i + 1) % 2 == 0;
         let number = (i + 1).to_string();
-        let numbered = |align: Align| -> Option<Vec<Arc<Line>>> {
-            Some(line(&number, 14.0, align, None)?.into_iter().map(Arc::new).collect())
-        };
+        let mut numbered = |align: Align| line(&number, 14.0, align, None);
         let place = |lines: Vec<Arc<Line>>, y: f32, p: &mut PageLayout| -> f32 {
             let mut y = y;
             for l in lines {
